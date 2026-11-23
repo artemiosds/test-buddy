@@ -354,6 +354,16 @@ export const Route = createFileRoute("/api/public/hooks/deadline-check")({
           emailsEnviados += correcoes.emails;
           emailsFalhos += correcoes.emails_falhos;
 
+          // Avisos institucionais: o cron existente já é autenticado e possui
+          // outbox idempotente. Falhas ficam no resultado para não fingir sucesso.
+          const { avisarAniversariosMaster, recuperarAberturasCompetencia } =
+            await import("@/lib/alertas-institucionais.server");
+          const aniversarios = await avisarAniversariosMaster(agora);
+          const aberturasRecuperadas = await recuperarAberturasCompetencia(agora);
+          notificacoesCriadas += aniversarios.notificacoes + aberturasRecuperadas.notificacoes;
+          notificacoesFalhas += aniversarios.falhas + aberturasRecuperadas.falhas;
+          emailsEnviados += aniversarios.emails + aberturasRecuperadas.emails;
+
           // Retenta apenas falhas de execuções anteriores e leases já expirados.
           // O filtro usa inicioExecucao, portanto falhas geradas neste ciclo só entram no próximo.
           const retentativas = await reprocessarEmailsPendentes(supa, sendEmail, inicioExecucao);
@@ -378,6 +388,10 @@ export const Route = createFileRoute("/api/public/hooks/deadline-check")({
               notificacoes_com_falha: notificacoesFalhas,
               emails_enviados: emailsEnviados,
               emails_com_falha: emailsFalhos,
+              aniversariantes_hoje: aniversarios.aniversariantes,
+              masters_avisados: aniversarios.usuarios,
+              competencias_recentes_verificadas: aberturasRecuperadas.competencias,
+              falhas_alertas_institucionais: aniversarios.falhas + aberturasRecuperadas.falhas,
               emails_retentados: retentativas.tentativas,
               emails_retentados_com_sucesso: retentativas.enviados,
               ledger_disponivel: retentativas.ledgerDisponivel,

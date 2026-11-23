@@ -142,6 +142,45 @@ export async function notificarNovaCompetencia(
     });
   }
 
+  // 4. Todos os Master ativos recebem avisos institucionais, mesmo quando
+  // não possuem secretaria_id ou vínculo unidade individual. Nunca amplia
+  // os destinatários locais de outras secretarias.
+  const { data: perfisMaster, error: perfisMasterError } = await supabaseAdmin
+    .from("perfis")
+    .select("id")
+    .in("codigo", ["MASTER", "ADMINISTRADOR_MASTER"]);
+
+  if (perfisMasterError) {
+    logger.error("competencia.notificar.perfis_master_erro", {
+      competenciaId, error: perfisMasterError.message,
+    });
+    return resultadoVazio(perfisMasterError.message);
+  }
+
+  if ((perfisMaster ?? []).length > 0) {
+    const { data: masters, error: mastersError } = await supabaseAdmin
+      .from("usuarios")
+      .select("id, email, nome_completo")
+      .in("perfil_id", (perfisMaster ?? []).map((perfil) => perfil.id))
+      .eq("status", "ativo")
+      .is("deleted_at", null);
+
+    if (mastersError) {
+      logger.error("competencia.notificar.masters_erro", {
+        competenciaId, error: mastersError.message,
+      });
+      return resultadoVazio(mastersError.message);
+    }
+
+    for (const usuario of masters ?? []) {
+      alvos.set(usuario.id as string, {
+        id: usuario.id as string,
+        email: (usuario.email as string) ?? null,
+        nome: (usuario.nome_completo as string) ?? "",
+      });
+    }
+  }
+
   const destinatarios = [...alvos.values()];
   if (destinatarios.length === 0) {
     logger.warn("competencia.notificar.sem_destinatarios", { competenciaId });
@@ -155,7 +194,7 @@ export async function notificarNovaCompetencia(
     "Prazo de envio das folhas: " + fmt(comp.prazo_envio as string | null) + ". " +
     "Prazo de análise: " + fmt(comp.prazo_analise as string | null) + ".";
 
-  // 4. Compatibilidade com avisos in-app anteriores: marca o evento em notificações
+  // 5. Compatibilidade com avisos in-app anteriores: marca o evento em notificações
   // antigas da mesma competência antes de passar pelo controlador idempotente central.
   const { data: antigas, error: antigasError } = await supabaseAdmin
     .from("notificacoes")
@@ -194,7 +233,7 @@ export async function notificarNovaCompetencia(
     }
   }
 
-  // 5. Sino e e-mail passam pelo mesmo controlador, mas têm idempotência própria
+  // 6. Sino e e-mail passam pelo mesmo controlador, mas têm idempotência própria
   // por canal/destinatário; falha SMTP não faz o sino ser enviado novamente.
   const entrega = await notificarUsuarios({
     destinatarios: destinatarios.map((u) => u.id),
@@ -231,7 +270,7 @@ export async function notificarNovaCompetencia(
 
   let erro = entrega.erro;
 
-  // 6. Aviso no mural. O título inclui a secretaria para não reutilizar aviso
+  // 7. Aviso no mural. O título inclui a secretaria para não reutilizar aviso
   // de outra secretaria que abriu uma competência no mesmo mês/ano.
   let avisoId: string | null = null;
   let avisoReutilizado = false;

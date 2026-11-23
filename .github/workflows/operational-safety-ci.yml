@@ -8,6 +8,8 @@ on:
       - "src/components/dashboard/**"
       - "src/hooks/use-aniversariantes.ts"
       - "src/lib/aniversariantes*"
+      - "src/lib/alertas-institucionais.server.ts"
+      - "src/lib/notificar-competencia.server.ts"
       - "src/lib/frequencia-status-sincronizacao*"
       - "src/lib/cobranca-folhas*"
       - "src/lib/cobranca-correcao*"
@@ -77,6 +79,7 @@ jobs:
           src/lib/folha-financeira-snapshot.test.ts
           src/lib/frequencia-escopo-sincronizacao.test.ts
           src/lib/aniversariantes.test.ts
+          src/lib/aniversariantes-notificacoes.test.ts
           src/lib/piso-conferencia-diagnostico.test.ts
           src/lib/piso-fopag-parser.test.ts
           src/lib/piso-conferencia-ministerio.test.ts
