@@ -1,9 +1,26 @@
 import { describe, it, expect } from "vitest";
-import { calcularAniversariantes } from "./aniversariantes";
+import { calcularAniversariantes, podeConsultarAniversariantes } from "./aniversariantes";
 
 const hoje = new Date(2026, 10, 28); // 28/11/2026
 
 describe("aniversariantes", () => {
+  it("encontra o aniversário em 23/11, independentemente do ano de nascimento", () => {
+    const result = calcularAniversariantes([
+      { id: "nov23", nome: "Profissional Exemplo", data_nascimento: "1980-11-23" },
+      { id: "nov24", nome: "Outro", data_nascimento: "1990-11-24" },
+    ], new Date(2026, 10, 23, 8, 34));
+    expect(result.hoje.map(p => p.id)).toEqual(["nov23"]);
+    expect(result.proximos.map(p => p.id)).toEqual(["nov24"]);
+  });
+
+  it("consulta aniversariantes globais sem exigir unidade selecionada", () => {
+    expect(podeConsultarAniversariantes(true, false, ["u1", "u2"])).toBe(true);
+    expect(podeConsultarAniversariantes(true, false, [])).toBe(true);
+    expect(podeConsultarAniversariantes(false, false, ["u1"])).toBe(false);
+    expect(podeConsultarAniversariantes(false, true, [])).toBe(false);
+    expect(podeConsultarAniversariantes(false, true, ["u1"])).toBe(true);
+  });
+
   it("detecta aniversariante de hoje", () => {
     const r = calcularAniversariantes([{ id: "1", nome: "A", data_nascimento: "1990-11-28" }], hoje);
     expect(r.hoje.map((x) => x.id)).toEqual(["1"]);

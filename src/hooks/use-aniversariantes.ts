@@ -1,19 +1,46 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useUnitScope } from "@/hooks/use-unit-scope";
-import { calcularAniversariantes, type PessoaAniv } from "@/lib/aniversariantes";
+import { calcularAniversariantes, podeConsultarAniversariantes, type PessoaAniv } from "@/lib/aniversariantes";
 
 /** Aniversariantes ativos no escopo do usuário (diretor: suas unidades; global: rede, ou unidade escolhida). */
 export function useAniversariantes(unidadeFiltro?: string | null) {
   const { isGlobal, unidadesPermitidas, isResolved } = useUnitScope();
   const ids = isGlobal ? (unidadeFiltro ? [unidadeFiltro] : null) : unidadesPermitidas;
-  const enabled = isResolved && (isGlobal || unidadesPermitidas.length > 0);
+  // Perfis globais não precisam de unidade selecionada para ver os aniversários.
+  const enabled = podeConsultarAniversariantes(isGlobal, isResolved, unidadesPermitidas);
+  const [hojeLocal, setHojeLocal] = useState(() => new Date());
+  const diaLocal = `${hojeLocal.getFullYear()}-${hojeLocal.getMonth() + 1}-${hojeLocal.getDate()}`;
+
+  // Recalcula o aniversário na virada do dia, inclusive se a aba ficou aberta.
+  // O polling evita depender de temporizadores de longa duração pausados pelo navegador.
+  useEffect(() => {
+    const atualizarDia = () => {
+      const agora = new Date();
+      setHojeLocal(anterior =>
+        anterior.getFullYear() === agora.getFullYear() &&
+        anterior.getMonth() === agora.getMonth() &&
+        anterior.getDate() === agora.getDate()
+          ? anterior : agora
+      );
+    };
+    const interval = window.setInterval(atualizarDia, 60_000);
+    window.addEventListener("focus", atualizarDia);
+    document.addEventListener("visibilitychange", atualizarDia);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", atualizarDia);
+      document.removeEventListener("visibilitychange", atualizarDia);
+    };
+  }, []);
 
   const q = useQuery({
     queryKey: ["aniversariantes", isGlobal, ids],
     enabled,
     staleTime: 10 * 60 * 1000,
+    refetchInterval: 10 * 60 * 1000,
+    refetchOnWindowFocus: true,
     queryFn: async (): Promise<PessoaAniv[]> => {
       let query = supabase
         .from("profissionais")
@@ -37,6 +64,6 @@ export function useAniversariantes(unidadeFiltro?: string | null) {
     },
   });
 
-  const calc = useMemo(() => calcularAniversariantes(q.data ?? []), [q.data]);
-  return { ...calc, isLoading: q.isLoading, error: q.error };
+  const calc = useMemo(() => calcularAniversariantes(q.data ?? [], hojeLocal), [q.data, diaLocal]);
+  return { ...calc, isLoading: q.isLoading, error: q.error, isEnabled: enabled };
 }

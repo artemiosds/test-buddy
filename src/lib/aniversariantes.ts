@@ -51,6 +51,19 @@ export function calcularAniversariantes(pessoas: PessoaAniv[], hoje: Date = new 
   };
 }
 
+/**
+ * O acesso global é independente da unidade selecionada no cabeçalho.
+ * Para perfis locais, só consultar após a resolução do escopo autorizado.
+ * As políticas de acesso (RLS) continuam sendo aplicadas pelo Supabase.
+ */
+export function podeConsultarAniversariantes(
+  isGlobal: boolean,
+  isResolved: boolean,
+  unidadesPermitidas: readonly string[],
+): boolean {
+  return isGlobal || (isResolved && unidadesPermitidas.length > 0);
+}
+
 export function rotuloEmDias(a: { emDias: number; dia: number; mes: number }): string {
   if (a.emDias === 0) return "Hoje";
   if (a.emDias === 1) return "Amanhã";

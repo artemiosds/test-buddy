@@ -55,7 +55,7 @@ function Linha({ a, destaque }: { a: Aniversariante; destaque?: boolean }) {
 }
 
 export function CardAniversariantes() {
-  const { hoje, proximos, mes, isLoading } = useAniversariantes();
+  const { hoje, proximos, mes, isLoading, error, isEnabled } = useAniversariantes();
   const [aberto, setAberto] = useState(false);
   const [busca, setBusca] = useState("");
   const termo = normalizarBusca(busca.trim());
@@ -76,6 +76,12 @@ export function CardAniversariantes() {
       <CardContent className="space-y-4">
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Carregando…</p>
+        ) : error ? (
+          <p role="alert" className="text-sm text-destructive">
+            Não foi possível consultar os aniversariantes. Verifique sua conexão e as permissões de visualização.
+          </p>
+        ) : !isEnabled ? (
+          <p className="text-sm text-muted-foreground">Aguardando a identificação da unidade autorizada.</p>
         ) : hoje.length === 0 && proximos.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nenhum aniversariante nos próximos dias.</p>
         ) : (
@@ -143,9 +149,9 @@ export function CardAniversariantes() {
 
 /** Pílula do cabeçalho: aparece só quando há aniversariante hoje. */
 export function PilulaAniversariantesHoje() {
-  const { hoje } = useAniversariantes();
+  const { hoje, error, isLoading, isEnabled } = useAniversariantes();
   const [aberto, setAberto] = useState(false);
-  if (hoje.length === 0) return null;
+  if (isLoading || error || !isEnabled || hoje.length === 0) return null;
   return (
     <>
       <button
