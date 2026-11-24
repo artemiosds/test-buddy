@@ -1,3 +1,4 @@
+import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * Gerador Excel — "Frequência de Prestadores / Contratados" (padrão CER / HMO).
  *
@@ -14,6 +15,7 @@ import * as XLSX from "xlsx";
 import { loadMunicipioInfo } from "@/lib/pdf-institucional";
 
 export type ItemContratado = {
+  lotacao?: import("./lotacao-formatador").DadosLotacao;
   profissional: {
     matricula: string | number | null;
     nome: string;
@@ -123,7 +125,7 @@ export async function gerarExcelFolhaContratados(input: ExcelContratadosInput): 
       p.nome ?? "",
       fmtCPF(p.cpf),
       p.cargo ?? "-",
-      p.setor || input.unidadeNome || "-",
+      lotacaoDoItem(it, input.unidadeNome),
       n(l.dias_trabalhados),
       n(l.dias_falta as number),
       n(l.atestado as number),

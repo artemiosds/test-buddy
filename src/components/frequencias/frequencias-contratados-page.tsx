@@ -1,3 +1,4 @@
+import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { offlineGuard } from "@/lib/offline-guard";
@@ -1063,6 +1064,7 @@ export function FrequenciasContratadosPage() {
         : it.linha;
       const override = overrideSituacaoFolha(it.conf ?? it.profissional);
       return {
+        lotacao: dadosLotacaoExportacao(it.profissional, it.linha, unidadesVisiveis, isGlobalView ? null : unidadeId, it.conf),
         profissional: {
           matricula: it.profissional.matricula,
           nome: it.profissional.nome,

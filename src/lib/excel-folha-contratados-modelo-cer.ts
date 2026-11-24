@@ -1,3 +1,4 @@
+import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * Excel "Modelo Gestão-SMS" — Frequência de Contratados.
  * Cabeçalho institucional fiel ao modelo oficial, com 3 logos travadas no topo
@@ -221,7 +222,7 @@ export async function gerarExcelFolhaContratadosModeloCer(
       p.nome ?? "",
       fmtCPF(p.cpf),
       p.cargo ?? "-",
-      p.setor ?? "-",
+      lotacaoDoItem(it, input.unidadeNome),
       num(l.dias_trabalhados as number),
       num(l.dias_falta as number),
       num(l.atestado as number),

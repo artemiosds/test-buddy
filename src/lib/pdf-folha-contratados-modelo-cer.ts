@@ -1,3 +1,4 @@
+import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * PDF "Modelo Gestão-SMS" — Frequência de Contratados / Atenção Básica.
  * A4 paisagem, cabeçalho institucional com brasões, tabela via jspdf-autotable
@@ -145,7 +146,7 @@ export async function gerarFolhaContratadosModeloCer(
       p.nome ?? "",
       fmtCPF(p.cpf),
       p.cargo ?? "",
-      p.setor?.trim() || input.unidadeNome || "-",
+      lotacaoDoItem(it, input.unidadeNome),
       (situacao && situacao !== "Ativo" ? situacao : fmtLocal(l.dias_trabalhados as number)),
       fmtLocal(l.dias_falta as number),
       fmtLocal(l.atestado as number),

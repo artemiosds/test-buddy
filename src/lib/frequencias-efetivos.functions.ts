@@ -335,10 +335,10 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
     const selectProfissionais = `
       id, matricula, nome_completo, nome_social, status,
       proj, h_p, c_h, jorn,
-      cargo_id, funcao_id, setor_id,
+      cargo_id, funcao_id, setor_id, unidade_id,
       cargos ( nome ),
       funcoes ( nome ),
-      setores!profissionais_setor_id_fkey ( nome ),
+      setores!profissionais_setor_id_fkey ( nome, sigla ),
       vinculos!inner ( id, natureza, nome )
     `;
     const criarConsultaProfissionais = () =>
@@ -433,9 +433,11 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
 
           funcao: p.funcoes?.nome ?? null,
           setor: p.setores?.nome ?? null,
+          setor_sigla: p.setores?.sigla ?? null,
           cargo_id: p.cargo_id ?? null,
           funcao_id: p.funcao_id ?? null,
           setor_id: p.setor_id ?? null,
+          unidade_id: p.unidade_id ?? null,
           proj: p.proj,
           h_p: p.h_p,
           c_h: p.c_h,
@@ -470,7 +472,7 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
         cargo_id, funcao_id, setor_id, unidade_id,
         cargos ( nome ),
         funcoes ( nome ),
-        setores!profissionais_setor_id_fkey ( nome ),
+        setores!profissionais_setor_id_fkey ( nome, sigla ),
         unidades ( nome, sigla ),
         vinculos!inner ( id, natureza, nome )
       `,
@@ -496,22 +498,25 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
     // Folhas de efetivos da competência (todas as unidades/setores visíveis).
     const { data: cus, error: cuErr } = await supabase
       .from("competencia_unidades")
-      .select("id")
+      .select("id, unidade_id")
       .eq("competencia_id", data.competencia_id)
       .is("deleted_at", null);
     if (cuErr) throw new Error(cuErr.message);
     const cuIds = (cus ?? []).map((c: any) => c.id as string);
 
+    const unidadePorCu = new Map((cus ?? []).map((c: any) => [c.id, c.unidade_id]));
+    const origemPorFolha = new Map<string, { unidade_id: string | null; setor_id: string | null }>();
     let folhaIds: string[] = [];
     if (cuIds.length) {
       const { data: fr, error: frErr } = await supabase
         .from("frequencias")
-        .select("id")
+        .select("id, competencia_unidade_id, setor_id")
         .eq("tipo", "efetivos")
         .in("competencia_unidade_id", cuIds)
         .is("deleted_at", null);
       if (frErr) throw new Error(frErr.message);
       folhaIds = (fr ?? []).map((f: any) => f.id as string);
+      for (const f of fr ?? []) origemPorFolha.set(f.id, { unidade_id: unidadePorCu.get(f.competencia_unidade_id) ?? null, setor_id: f.setor_id ?? null });
     }
 
     const profIds = new Set(profsFinais.map((p: any) => p.id as string));
@@ -528,7 +533,10 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
           .order("updated_at", { ascending: true })
           .limit(5000);
         if (error) throw new Error(error.message);
-        for (const l of fs ?? []) if (profIds.has(l.profissional_id)) linhas.push(l);
+        for (const l of fs ?? []) if (profIds.has(l.profissional_id)) {
+          const origem = origemPorFolha.get(l.frequencia_id);
+          linhas.push({ ...l, export_unidade_id: origem?.unidade_id, export_setor_id: origem?.setor_id });
+        }
       }
     }
     const byProf = new Map(linhas.map((l) => [l.profissional_id, l]));
@@ -545,6 +553,7 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
           cargo: p.cargos?.nome ?? null,
           funcao: p.funcoes?.nome ?? null,
           setor: p.setores?.nome ?? null,
+          setor_sigla: p.setores?.sigla ?? null,
           cargo_id: p.cargo_id ?? null,
           funcao_id: p.funcao_id ?? null,
           setor_id: p.setor_id ?? null,

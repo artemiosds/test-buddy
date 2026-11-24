@@ -1,3 +1,4 @@
+import { extrairSiglaOuNome } from "@/lib/lotacao-formatador";
 /**
  * Gerador de PDF "Folha de Efetivos Aprovada" — réplica visual do padrão AGILIBlue.
  *
@@ -60,6 +61,7 @@ export type GrupoFolha = {
   /** ex: "2" (placeholder até termos codigo_hierarquico de setores) */
   codigo_setor: string;
   nome_setor: string;
+  sigla_setor?: string | null;
   itens: ItemFolha[];
 };
 
@@ -67,6 +69,7 @@ export type UnidadeFolha = {
   /** ex: "1.18.002" (placeholder) */
   codigo_unidade: string;
   nome_unidade: string;
+  sigla_unidade?: string | null;
   grupos: GrupoFolha[];
 };
 
@@ -364,6 +367,8 @@ function drawHierBar(
   doc.setTextColor(...textColor);
   doc.setFont("courier", "bold");
   doc.setFontSize(8.5);
+  const largura = doc.getTextWidth(text);
+  if (largura > w - 4) doc.setFontSize(8.5 * (w - 4) / largura);
   doc.text(text, MARGEM + 2, y + 3.3);
   return y + h;
 }
@@ -638,13 +643,13 @@ export async function gerarFolhaEfetivosOficial(input: FolhaOficialInput): Promi
       doc,
       y,
       COR_NIVEL_3,
-      `${unidade.codigo_unidade} - ${unidade.nome_unidade.toUpperCase()}`,
+      `${unidade.codigo_unidade} - ${(unidade.sigla_unidade?.trim() || extrairSiglaOuNome(unidade.nome_unidade)).toUpperCase()}`,
     );
     y = drawHierBar(
       doc,
       y,
       COR_NIVEL_4,
-      `${grupo.codigo_setor} - ${grupo.nome_setor.toUpperCase()}`,
+      `${grupo.codigo_setor} - ${(grupo.sigla_setor?.trim() || extrairSiglaOuNome(grupo.nome_setor)).toUpperCase()}`,
     );
     // linha "Qtd funcionários"
     y += 1.5;
@@ -675,13 +680,13 @@ export async function gerarFolhaEfetivosOficial(input: FolhaOficialInput): Promi
             doc,
             y,
             COR_NIVEL_3,
-            `${unidade.codigo_unidade} - ${unidade.nome_unidade.toUpperCase()}`,
+            `${unidade.codigo_unidade} - ${(unidade.sigla_unidade?.trim() || extrairSiglaOuNome(unidade.nome_unidade)).toUpperCase()}`,
           );
           y = drawHierBar(
             doc,
             y,
             COR_NIVEL_4,
-            `${grupo.codigo_setor} - ${grupo.nome_setor.toUpperCase()} (cont.)`,
+            `${grupo.codigo_setor} - ${(grupo.sigla_setor?.trim() || extrairSiglaOuNome(grupo.nome_setor)).toUpperCase()} (cont.)`,
           );
           y += 1.5;
           doc.setFont("helvetica", "normal");

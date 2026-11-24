@@ -1,3 +1,4 @@
+import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { offlineGuard } from "@/lib/offline-guard";
@@ -502,7 +503,7 @@ export function FrequenciasEfetivosPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("unidades")
-        .select("id, nome, sigla")
+        .select("id, nome, sigla, tipo_unidade")
         .is("deleted_at", null)
         .order("nome");
       return data ?? [];
@@ -943,6 +944,7 @@ export function FrequenciasEfetivosPage() {
       
       return {
         ...it,
+        lotacao: dadosLotacaoExportacao(it.profissional, it.linha, unidadesVisiveis, isGlobalView ? null : unidadeId, confMap?.get(it.profissional.id)),
         profissional: {
           ...it.profissional,
           situacao: override
@@ -1274,21 +1276,26 @@ export function FrequenciasEfetivosPage() {
                 const unidadeNome = isGlobalView
                   ? "TODAS AS UNIDADES"
                   : (unidadesVisiveis.find((u: any) => u.id === unidadeId)?.nome ?? "UNIDADE");
-                const grupos: Record<
-                  string,
-                  { codigo_setor: string; nome_setor: string; itens: any[] }
-                > = {};
+                const unidadesAgrupadas = new Map<string, UnidadeFolha>();
+                const grupos = new Map<string, UnidadeFolha["grupos"][number]>();
                 let seq = 1;
                 for (const it of itensExportacao as any[]) {
-                  const setor =
-                    (it.profissional.setor?.trim?.() || "") ||
-                    unidadeNome ||
-                    "UNIDADE";
-                  if (!grupos[setor]) {
-                    grupos[setor] = { codigo_setor: String(seq++), nome_setor: setor, itens: [] };
+                  const lot = it.lotacao;
+                  const chaveUnidade = lot.unidadeId || "sem-unidade";
+                  let unidade = unidadesAgrupadas.get(chaveUnidade);
+                  if (!unidade) {
+                    unidade = { codigo_unidade: "1.18.XXX", nome_unidade: lot.unidadeNome || (isGlobalView ? "UNIDADE NÃO IDENTIFICADA" : unidadeNome), sigla_unidade: lot.unidadeSigla, grupos: [] };
+                    unidadesAgrupadas.set(chaveUnidade, unidade);
+                  }
+                  const chaveSetor = JSON.stringify([chaveUnidade, lot.setorId || null]);
+                  let grupo = grupos.get(chaveSetor);
+                  if (!grupo) {
+                    grupo = { codigo_setor: String(seq++), nome_setor: lot.setorNome || unidade.nome_unidade, sigla_setor: lot.setorSigla || (!lot.setorNome ? lot.unidadeSigla : null), itens: [] };
+                    grupos.set(chaveSetor, grupo);
+                    unidade.grupos.push(grupo);
                   }
                   const l = it.linha ?? {};
-                  grupos[setor].itens.push({
+                  grupo.itens.push({
                     profissional: it.profissional,
                     totais: {
                       dias_trabalhados: valorCelula(l.dias_trabalhados ?? 0),
@@ -1308,13 +1315,7 @@ export function FrequenciasEfetivosPage() {
                     },
                   });
                 }
-                const unidadesInput: UnidadeFolha[] = [
-                  {
-                    codigo_unidade: "1.18.XXX",
-                    nome_unidade: unidadeNome,
-                    grupos: Object.values(grupos),
-                  },
-                ];
+                const unidadesInput: UnidadeFolha[] = [...unidadesAgrupadas.values()];
                 const { gerarFolhaEfetivosOficial } =
                   await import("@/lib/pdf-folha-efetivos-oficial");
                 await gerarFolhaEfetivosOficial({
@@ -1363,6 +1364,7 @@ export function FrequenciasEfetivosPage() {
                   unidadeNome,
                   itens: (itensExportacao as any[]).map((it) => ({
                     profissional: it.profissional,
+                    lotacao: it.lotacao,
                     linha: it.linha ?? null,
                   })),
                 });

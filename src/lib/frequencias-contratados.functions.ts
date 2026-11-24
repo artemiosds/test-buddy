@@ -217,10 +217,10 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
     const selectProfissionais = `
       id, matricula, nome_completo, nome_social, cpf, status,
       banco, agencia, conta_corrente,
-      cargo_id, funcao_id, setor_id,
+      cargo_id, funcao_id, setor_id, unidade_id,
       cargos ( nome ),
       funcoes ( nome ),
-      setores!profissionais_setor_id_fkey ( nome ),
+      setores!profissionais_setor_id_fkey ( nome, sigla ),
       vinculos!inner ( natureza, nome )
     `;
     const criarConsultaProfissionais = () =>
@@ -307,9 +307,11 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
         cargo: p.cargos?.nome ?? null,
         funcao: p.funcoes?.nome ?? null,
         setor: p.setores?.nome ?? null,
+        setor_sigla: p.setores?.sigla ?? null,
         cargo_id: p.cargo_id ?? null,
         funcao_id: p.funcao_id ?? null,
         setor_id: p.setor_id ?? null,
+        unidade_id: p.unidade_id ?? null,
         banco: p.banco,
         agencia: p.agencia,
         conta_corrente: p.conta_corrente,
@@ -342,7 +344,7 @@ export const listarConsolidadoContratados = createServerFn({ method: "POST" })
         cargo_id, funcao_id, setor_id, unidade_id,
         cargos ( nome ),
         funcoes ( nome ),
-        setores!profissionais_setor_id_fkey ( nome ),
+        setores!profissionais_setor_id_fkey ( nome, sigla ),
         unidades ( nome, sigla ),
         vinculos!inner ( natureza, nome )
       `,
@@ -392,6 +394,7 @@ export const listarConsolidadoContratados = createServerFn({ method: "POST" })
         cargo: p.cargos?.nome ?? null,
         funcao: p.funcoes?.nome ?? null,
         setor: p.setores?.nome ?? null,
+        setor_sigla: p.setores?.sigla ?? null,
         cargo_id: p.cargo_id ?? null,
         funcao_id: p.funcao_id ?? null,
         setor_id: p.setor_id ?? null,

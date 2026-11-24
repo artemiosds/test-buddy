@@ -1,3 +1,4 @@
+import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * Gerador de PDF "Folha de Frequência — Contratados/Prestadores".
  *
@@ -365,7 +366,7 @@ export async function gerarFolhaContratadosOficial(input: PdfContratadosInput): 
       p.nome ?? "",
       fmtCPF(p.cpf),
       p.cargo ?? "",
-      (it as any).lotacao_sigla || p.setor || input.unidadeNome || "-",
+      lotacaoDoItem(it, input.unidadeNome),
 
 
       (situacao && situacao !== "Ativo" ? situacao : nVal(l.dias_trabalhados)),

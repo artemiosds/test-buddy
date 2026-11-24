@@ -1,3 +1,4 @@
+import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * Gerador Excel — "Frequência de Efetivos" (padrão SMS).
  * 
@@ -8,6 +9,7 @@ import { loadMunicipioInfo } from "@/lib/pdf-institucional";
 import { fmtCPF } from "@/lib/excel-folha-contratados";
 
 export type ItemEfetivo = {
+  lotacao?: import("./lotacao-formatador").DadosLotacao;
   profissional: {
     matricula: string | number | null;
     nome: string;
@@ -81,7 +83,7 @@ export async function gerarExcelFolhaEfetivos(input: ExcelEfetivosInput): Promis
       p.nome,
       fmtCPF(p.cpf),
       p.cargo ?? "-",
-      p.setor ?? "-",
+      lotacaoDoItem(it, input.unidadeNome),
       num(l.faltas_injustificadas),
       num(l.atestado),
       num(l.he_50),
