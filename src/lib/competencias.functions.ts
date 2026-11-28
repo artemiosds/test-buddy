@@ -184,10 +184,10 @@ async function resumirPendenciasEncerramento(supabase: any, competenciaId: strin
         (f.setor_id ? "Setor não identificado" : "Folha Geral"),
     }));
 
-  const porStatus = pendencias.reduce<Record<string, number>>((acc, item) => {
-    acc[item.status] = (acc[item.status] ?? 0) + 1;
-    return acc;
-  }, {});
+  const porStatus: Record<string, number> = {};
+  for (const item of pendencias) {
+    porStatus[item.status] = (porStatus[item.status] ?? 0) + 1;
+  }
 
   return {
     total: pendencias.length,

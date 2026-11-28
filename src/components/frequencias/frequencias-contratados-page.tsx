@@ -1,5 +1,7 @@
 import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
+import { BannerRecuperacaoContingencia } from "./BannerRecuperacaoContingencia";
+import { useFolhaContingencia } from "@/hooks/use-folha-contingencia";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { offlineGuard } from "@/lib/offline-guard";
 import { notificarModuloDesatualizado } from "@/lib/pwa";
@@ -927,6 +929,23 @@ export function FrequenciasContratadosPage() {
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
 
+  const contingencia = useFolhaContingencia({
+    contexto: { usuarioId: me?.id ?? "", tipo: "contratados", competenciaId, unidadeId,
+      setores: setorFilter.length === (setoresOpts?.length ?? 0) ? [] : setorFilter },
+    enabled: canEdit,
+    ready: !!folha && !isFetching && !isGlobalView,
+    linhas,
+    editavel: (id) => {
+      const item = folha?.find(it => it.profissional.id === id);
+      return !!item && !readonlyLinha(linhas[id], item.profissional.setor_id);
+    },
+    aplicar: (next) => {
+      linhasRef.current = next;
+      setLinhas(next);
+      autosaveRef.current.schedule();
+    },
+  });
+
   const temAlteracoesPendentes = useCallback(
     () =>
       Object.values(linhasRef.current).some((l) => l._dirty) ||
@@ -976,6 +995,7 @@ export function FrequenciasContratadosPage() {
     const cur = linhasRef.current[pid];
     if (!cur) return;
     const next = { ...linhasRef.current, [pid]: { ...cur, [campo]: valor, _dirty: true } };
+    contingencia.checkpoint(linhasRef.current, next);
     linhasRef.current = next;
     setLinhas(next);
 
@@ -983,7 +1003,7 @@ export function FrequenciasContratadosPage() {
     // texto livre usa debounce enquanto o usuário digita.
     if (campo === "observacoes") autosaveRef.current.schedule();
     else void autosaveRef.current.saveNow();
-  }, []);
+  }, [contingencia.checkpoint]);
 
   const mSalvar = useMutation({
     mutationFn: async () => {
@@ -1410,13 +1430,14 @@ export function FrequenciasContratadosPage() {
         });
         if (touched) toast.success(`${touched} valor(es) colado(s).`);
         if (touched) {
+          contingencia.checkpoint(prev, next);
           linhasRef.current = next;
           void autosaveRef.current.saveNow();
         }
         return next;
       });
     },
-    [rowIdsAll, colKeysAll],
+    [rowIdsAll, colKeysAll, contingencia.checkpoint],
   );
 
 
@@ -1453,6 +1474,7 @@ export function FrequenciasContratadosPage() {
 
   return (
     <div className="p-4 md:p-6 space-y-4">
+      <BannerRecuperacaoContingencia {...contingencia} />
       <FolhaBreadcrumb current="Folha Pagamento — Contratados" />
       {retificacaoLiberada && (
         <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">

@@ -1,7 +1,7 @@
 import type { FopagExtracao } from "./piso-fopag-parser";
 
 /** Só reutiliza o texto local quando há profissionais e nenhuma inconsistência reconhecida. */
-export function extracaoLocalApta(extracao: FopagExtracao | null | undefined): extracao is FopagExtracao {
+export function extracaoLocalApta(extracao: FopagExtracao | null | undefined): boolean {
   return Boolean(extracao &&
     extracao.funcionarios.length > 0 &&
     extracao.cpfInvalido === 0 &&

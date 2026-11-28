@@ -1,5 +1,15 @@
 # Roadmap
 
+## Recuperação opcional das folhas — solicitação atual
+- [ ] Adicionar cópia local das alterações pendentes, isolada por usuário, tipo, competência, unidade e setores.
+- [ ] Oferecer restaurar/descartar sem sobrescrever dados mais recentes ou restaurar linhas bloqueadas; preservar autosave e envio.
+- [ ] Executar testes de contingência e regressão e conferir recuperação com sessão real (se disponível).
+
+## Correção dos erros de compilação — solicitação atual
+- [x] Corrigir navegação para Aprovações, tipagem da extração do Piso, contagem de pendências e unidades das notificações, sem alterar regras ou dados.
+- [x] Compilação automática OK; 49 testes relacionados aprovados. Suíte completa: 317 aprovados e as mesmas 5 falhas preexistentes (3 timeouts de permissões e 2 divergências HMO/HMSDS); não alteradas neste escopo.
+- [ ] Conferir Central de Comando → Aprovações e leitura do Piso com conta real — bloqueado: Supabase externo sem sessão autenticada disponível para automação.
+
 ## Valores por hora — solicitação atual
 - [x] Trocar os três controles gerais e por nível por R$/hora e aplicar ao motor e simulador, preservando snapshots antigos.
 - [x] Testar valores informados, herança, zero explícito e compatibilidade histórica (29 testes de cálculo aprovados).

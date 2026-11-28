@@ -66,6 +66,7 @@ import { Route as AuthenticatedGestaoPessoasLotacaoRouteImport } from './routes/
 import { Route as AuthenticatedGestaoPessoasSituacaoFuncionalRouteImport } from './routes/_authenticated/gestao-pessoas.situacao-funcional'
 import { Route as AuthenticatedMeuPerfilAssinaturaRouteImport } from './routes/_authenticated/meu-perfil.assinatura'
 import { Route as AuthenticatedPisoEnfermagemIndexRouteImport } from './routes/_authenticated/piso-enfermagem.index'
+import { Route as AuthenticatedPisoEnfermagemConferenciaRouteImport } from './routes/_authenticated/piso-enfermagem.conferencia'
 import { Route as AuthenticatedPisoEnfermagemExtracaoRouteImport } from './routes/_authenticated/piso-enfermagem.extracao'
 import { Route as AuthenticatedPisoEnfermagemImportarRouteImport } from './routes/_authenticated/piso-enfermagem.importar'
 import { Route as AuthenticatedPisoEnfermagemImportarContratadosRouteImport } from './routes/_authenticated/piso-enfermagem.importar-contratados'
@@ -416,6 +417,12 @@ const AuthenticatedPisoEnfermagemIndexRoute =
     path: '/piso-enfermagem/',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
+const AuthenticatedPisoEnfermagemConferenciaRoute =
+  AuthenticatedPisoEnfermagemConferenciaRouteImport.update({
+    id: '/piso-enfermagem/conferencia',
+    path: '/piso-enfermagem/conferencia',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 const AuthenticatedPisoEnfermagemExtracaoRoute =
   AuthenticatedPisoEnfermagemExtracaoRouteImport.update({
     id: '/piso-enfermagem/extracao',
@@ -639,6 +646,7 @@ export interface FileRoutesByFullPath {
   '/gestao-pessoas/lotacao': typeof AuthenticatedGestaoPessoasLotacaoRoute
   '/gestao-pessoas/situacao-funcional': typeof AuthenticatedGestaoPessoasSituacaoFuncionalRoute
   '/meu-perfil/assinatura': typeof AuthenticatedMeuPerfilAssinaturaRoute
+  '/piso-enfermagem/conferencia': typeof AuthenticatedPisoEnfermagemConferenciaRoute
   '/piso-enfermagem/extracao': typeof AuthenticatedPisoEnfermagemExtracaoRoute
   '/piso-enfermagem/importar': typeof AuthenticatedPisoEnfermagemImportarRoute
   '/piso-enfermagem/importar-contratados': typeof AuthenticatedPisoEnfermagemImportarContratadosRoute
@@ -725,6 +733,7 @@ export interface FileRoutesByTo {
   '/gestao-pessoas/lotacao': typeof AuthenticatedGestaoPessoasLotacaoRoute
   '/gestao-pessoas/situacao-funcional': typeof AuthenticatedGestaoPessoasSituacaoFuncionalRoute
   '/meu-perfil/assinatura': typeof AuthenticatedMeuPerfilAssinaturaRoute
+  '/piso-enfermagem/conferencia': typeof AuthenticatedPisoEnfermagemConferenciaRoute
   '/piso-enfermagem/extracao': typeof AuthenticatedPisoEnfermagemExtracaoRoute
   '/piso-enfermagem/importar': typeof AuthenticatedPisoEnfermagemImportarRoute
   '/piso-enfermagem/importar-contratados': typeof AuthenticatedPisoEnfermagemImportarContratadosRoute
@@ -814,6 +823,7 @@ export interface FileRoutesById {
   '/_authenticated/gestao-pessoas/lotacao': typeof AuthenticatedGestaoPessoasLotacaoRoute
   '/_authenticated/gestao-pessoas/situacao-funcional': typeof AuthenticatedGestaoPessoasSituacaoFuncionalRoute
   '/_authenticated/meu-perfil/assinatura': typeof AuthenticatedMeuPerfilAssinaturaRoute
+  '/_authenticated/piso-enfermagem/conferencia': typeof AuthenticatedPisoEnfermagemConferenciaRoute
   '/_authenticated/piso-enfermagem/extracao': typeof AuthenticatedPisoEnfermagemExtracaoRoute
   '/_authenticated/piso-enfermagem/importar': typeof AuthenticatedPisoEnfermagemImportarRoute
   '/_authenticated/piso-enfermagem/importar-contratados': typeof AuthenticatedPisoEnfermagemImportarContratadosRoute
@@ -903,6 +913,7 @@ export interface FileRouteTypes {
     | '/gestao-pessoas/lotacao'
     | '/gestao-pessoas/situacao-funcional'
     | '/meu-perfil/assinatura'
+    | '/piso-enfermagem/conferencia'
     | '/piso-enfermagem/extracao'
     | '/piso-enfermagem/importar'
     | '/piso-enfermagem/importar-contratados'
@@ -989,6 +1000,7 @@ export interface FileRouteTypes {
     | '/gestao-pessoas/lotacao'
     | '/gestao-pessoas/situacao-funcional'
     | '/meu-perfil/assinatura'
+    | '/piso-enfermagem/conferencia'
     | '/piso-enfermagem/extracao'
     | '/piso-enfermagem/importar'
     | '/piso-enfermagem/importar-contratados'
@@ -1077,6 +1089,7 @@ export interface FileRouteTypes {
     | '/_authenticated/gestao-pessoas/lotacao'
     | '/_authenticated/gestao-pessoas/situacao-funcional'
     | '/_authenticated/meu-perfil/assinatura'
+    | '/_authenticated/piso-enfermagem/conferencia'
     | '/_authenticated/piso-enfermagem/extracao'
     | '/_authenticated/piso-enfermagem/importar'
     | '/_authenticated/piso-enfermagem/importar-contratados'
@@ -1530,6 +1543,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPisoEnfermagemIndexRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/piso-enfermagem/conferencia': {
+      id: '/_authenticated/piso-enfermagem/conferencia'
+      path: '/piso-enfermagem/conferencia'
+      fullPath: '/piso-enfermagem/conferencia'
+      preLoaderRoute: typeof AuthenticatedPisoEnfermagemConferenciaRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/_authenticated/piso-enfermagem/extracao': {
       id: '/_authenticated/piso-enfermagem/extracao'
       path: '/piso-enfermagem/extracao'
@@ -1895,6 +1915,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedGestaoPessoasLotacaoRoute: typeof AuthenticatedGestaoPessoasLotacaoRoute
   AuthenticatedGestaoPessoasSituacaoFuncionalRoute: typeof AuthenticatedGestaoPessoasSituacaoFuncionalRoute
   AuthenticatedMeuPerfilAssinaturaRoute: typeof AuthenticatedMeuPerfilAssinaturaRoute
+  AuthenticatedPisoEnfermagemConferenciaRoute: typeof AuthenticatedPisoEnfermagemConferenciaRoute
   AuthenticatedPisoEnfermagemExtracaoRoute: typeof AuthenticatedPisoEnfermagemExtracaoRoute
   AuthenticatedPisoEnfermagemImportarRoute: typeof AuthenticatedPisoEnfermagemImportarRoute
   AuthenticatedPisoEnfermagemImportarContratadosRoute: typeof AuthenticatedPisoEnfermagemImportarContratadosRoute
@@ -1966,6 +1987,8 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedGestaoPessoasSituacaoFuncionalRoute:
     AuthenticatedGestaoPessoasSituacaoFuncionalRoute,
   AuthenticatedMeuPerfilAssinaturaRoute: AuthenticatedMeuPerfilAssinaturaRoute,
+  AuthenticatedPisoEnfermagemConferenciaRoute:
+    AuthenticatedPisoEnfermagemConferenciaRoute,
   AuthenticatedPisoEnfermagemExtracaoRoute:
     AuthenticatedPisoEnfermagemExtracaoRoute,
   AuthenticatedPisoEnfermagemImportarRoute:

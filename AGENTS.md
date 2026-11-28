@@ -11,6 +11,7 @@
 
 - Municipal settings use mounted thematic tab panels and shared page-level form state so switching tabs preserves unsaved edits and independent service forms.
 - Frequency rows use shallow memoization with stable callbacks and individual row state; preserve immediate Efetivos input updates, Contratados blur commits and the existing serial autosave — why: reduce unchanged-row rendering without changing persistence.
+- Frequency contingency stores only edited value patches in browser storage, scoped by user and full sheet context; explicit recovery checks current row permissions and unchanged base values, and clears patches only after confirmed persistence — why: recover pending edits without overriding newer data, statuses or the serial save flow.
 - Frequency realtime invalidations are coalesced in a bounded batch and disposed with their subscription; repeated same-user session confirmations do not trigger global refreshes — why: avoid redundant reload work while retaining status, user-update and logout refreshes.
 - Unit and sector form saves must return the saved ID and hierarchy code and validate them through the shared confirmation helper before reporting success — why: RLS-filtered zero-row updates otherwise look successful.
 - Financial payroll projection rules (rates, tax tables, per-cargo salary) live in municipio_config.parametros.financeiro and are computed by the pure module src/lib/folha-financeira.ts over approved frequency rows only — why: no schema change, never mutates attendance sheets.

@@ -134,7 +134,7 @@ export function CentralComandoWidget() {
               </Link>
             )}
             {resumo.prontasAprovacao > 0 && (
-              <Link to="/aprovacoes" className="flex items-center justify-between rounded-lg border p-3 hover:bg-muted/40">
+              <Link to="/aprovacoes" search={{ status: "todas", unidade: "todas", tipo: "todos", q: "", de: "", ate: "", pagina: 1, visao: "tabela" }} className="flex items-center justify-between rounded-lg border p-3 hover:bg-muted/40">
                 <span><strong>{resumo.prontasAprovacao}</strong> unidade(s) com folhas para análise</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>

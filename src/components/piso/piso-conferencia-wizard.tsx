@@ -40,7 +40,7 @@ async function lerPdf(file: File, competencia: string, usarIA: boolean): Promise
   const local = texto.pesquisavel ? parseFopagTexto(texto.paginas) : null;
   // Reutiliza PDF pesquisável com extração íntegra e profissionais reconhecidos.
   // Havendo divergência, não substitui o documento original por dados presumidos.
-  if (extracaoLocalApta(local)) return local;
+  if (local && extracaoLocalApta(local)) return local;
   // Sem autorização para IA, mantém leitura local/OCR com a validação financeira
   // existente; uma extração parcial continuará bloqueada na conciliação oficial.
   if (!usarIA) {

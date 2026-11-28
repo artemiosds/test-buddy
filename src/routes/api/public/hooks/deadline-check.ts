@@ -221,8 +221,8 @@ export const Route = createFileRoute("/api/public/hooks/deadline-check")({
             if (vinculosCompetenciaError) {
               throw new Error("Falha ao consultar unidades vinculadas à competência.");
             }
-            const unidades = new Set(
-              (vinculosCompetencia ?? []).map((v: { unidade_id: string }) => v.unidade_id),
+            const unidades = new Set<string>(
+              ((vinculosCompetencia ?? []) as Array<{ unidade_id: string }>).map(v => v.unidade_id),
             );
             if (!unidades.size) return [];
 

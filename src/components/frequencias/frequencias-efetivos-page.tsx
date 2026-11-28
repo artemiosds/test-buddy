@@ -1,5 +1,7 @@
 import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
+import { BannerRecuperacaoContingencia } from "./BannerRecuperacaoContingencia";
+import { useFolhaContingencia } from "@/hooks/use-folha-contingencia";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { offlineGuard } from "@/lib/offline-guard";
 import { notificarModuloDesatualizado } from "@/lib/pwa";
@@ -826,6 +828,22 @@ export function FrequenciasEfetivosPage() {
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
 
+  const contingencia = useFolhaContingencia({
+    contexto: { usuarioId: me?.id ?? "", tipo: "efetivos", competenciaId, unidadeId, setores: setorParam ?? [] },
+    enabled: canEdit,
+    ready: !!folha && !isFetching && !folhaComErro && !isGlobalView,
+    linhas,
+    editavel: (id) => {
+      const item = folha?.itens.find(it => it.profissional.id === id);
+      return !!item && canEdit && linhaEditavel(linhas[id]?.status_linha, (item.linha as any)?.frequencia_status, item.profissional.setor_id);
+    },
+    aplicar: (next) => {
+      linhasRef.current = next;
+      setLinhas(next);
+      autosaveRef.current.schedule();
+    },
+  });
+
   const temAlteracoesPendentes = useCallback(
     () =>
       Object.values(linhasRef.current).some((l) => l._dirty) ||
@@ -886,10 +904,11 @@ export function FrequenciasEfetivosPage() {
       };
       // Atualiza a fonte principal imediatamente para que refetch/realtime
       // preserve exatamente o que está sendo digitado.
+      contingencia.checkpoint(linhasRef.current, next);
       linhasRef.current = next;
       setLinhas(next);
     },
-    [],
+    [contingencia.checkpoint],
   );
 
   const updateCampo = useCallback(
@@ -1191,13 +1210,14 @@ export function FrequenciasEfetivosPage() {
         });
         if (touched) toast.success(`${touched} valor(es) colado(s).`);
         if (touched) {
+          contingencia.checkpoint(prev, next);
           linhasRef.current = next;
           void autosaveRef.current.saveNow();
         }
         return next;
       });
     },
-    [rowIdsAll, colKeysAll],
+    [rowIdsAll, colKeysAll, contingencia.checkpoint],
   );
 
 
@@ -1224,6 +1244,7 @@ export function FrequenciasEfetivosPage() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Efetivos" />
+      <BannerRecuperacaoContingencia {...contingencia} />
       {retificacaoLiberada && (
         <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
