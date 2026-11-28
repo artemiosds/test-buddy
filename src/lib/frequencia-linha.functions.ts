@@ -1,3 +1,4 @@
+import { folhaFinal, MSG_FOLHA_FINAL } from "./folha-protecao-operacional";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -53,7 +54,22 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
         if (exErr) throw new Error(exErr.message);
         if (existente) return { id: (existente as any).id as string };
 
-        // Usamos upsert com onConflict para evitar erro de concorrência/duplicidade (UNIQUE constraint)
+        // A criação para anexos não pode reabrir uma folha finalizada.
+        const { data: cuAtual, error: cuAtualErr } = await supabase.from("competencia_unidades")
+          .select("id").eq("competencia_id", data.competencia_id).eq("unidade_id", data.unidade_id)
+          .is("deleted_at", null).maybeSingle();
+        if (cuAtualErr) throw new Error(cuAtualErr.message);
+        if (cuAtual) {
+          const { data: prof, error: profErr } = await supabase.from("profissionais")
+            .select("setor_id, unidade_id").eq("id", data.profissional_id).maybeSingle();
+          if (profErr) throw new Error(profErr.message);
+          const { data: cabecalhos, error: cabErr } = await supabase.from("frequencias")
+            .select("status, setor_id").eq("competencia_unidade_id", cuAtual.id)
+            .eq("tipo", "contratados").is("deleted_at", null);
+          if (cabErr) throw new Error(cabErr.message);
+          if ((cabecalhos ?? []).some(f => folhaFinal(f.status) && (!f.setor_id || (prof?.unidade_id === data.unidade_id && f.setor_id === prof.setor_id)))) throw new Error(MSG_FOLHA_FINAL);
+        }
+        // Em uma corrida de criação, nunca substitui a linha existente por zeros.
         const { data: upserted, error: uErr } = await (supabase.from("frequencias_contratados") as any)
           .upsert({
             competencia_id: data.competencia_id,
@@ -73,13 +89,18 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
             deleted_at: null // Garante que estamos lidando com registros ativos no contexto da constraint
           }, { 
             onConflict: "competencia_id, unidade_id, profissional_id",
-            ignoreDuplicates: false // Queremos que ele retorne o ID mesmo se já existir
+            ignoreDuplicates: true // A linha concorrente deve permanecer intacta.
           })
           .select("id")
-          .single();
+          .maybeSingle();
 
         if (uErr) throw new Error("Erro ao garantir linha de contratado: " + uErr.message);
-        return { id: (upserted as any).id as string };
+        if (upserted?.id) return { id: upserted.id as string };
+        const { data: concorrente, error: concErr } = await supabase.from("frequencias_contratados")
+          .select("id").eq("competencia_id", data.competencia_id).eq("unidade_id", data.unidade_id)
+          .eq("profissional_id", data.profissional_id).is("deleted_at", null).maybeSingle();
+        if (concErr || !concorrente) throw new Error("A linha mudou durante a operação. Atualize a página.");
+        return { id: concorrente.id };
       }
 
       // ---- efetivos: competencia_unidades → frequencias → frequencia_profissional
@@ -138,7 +159,12 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
       if (exEfErr) throw new Error(exEfErr.message);
       if (existenteEf) return { id: (existenteEf as any).id as string };
 
-      // Usamos upsert para evitar erro de concorrência/duplicidade na tabela frequencia_profissional
+      // Reconsulta o cabeçalho antes de criar uma linha nova.
+      const { data: cabAtual, error: cabAtualErr } = await supabase.from("frequencias")
+        .select("status").eq("id", (freq as any).id).is("deleted_at", null).maybeSingle();
+      if (cabAtualErr || !cabAtual) throw new Error("Não foi possível confirmar a situação atual da folha.");
+      if (folhaFinal(cabAtual.status)) throw new Error(MSG_FOLHA_FINAL);
+      // Em uma corrida de criação, nunca substitui a linha existente por zeros.
       const { data: upserted, error: uErr } = await (supabase.from("frequencia_profissional") as any)
         .upsert({
           frequencia_id: (freq as any).id,
@@ -164,13 +190,19 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
           created_by: userId,
           deleted_at: null
         }, { 
-          onConflict: "frequencia_id, profissional_id"
+          onConflict: "frequencia_id, profissional_id",
+          ignoreDuplicates: true
         })
         .select("id")
-        .single();
+        .maybeSingle();
 
       if (uErr) throw new Error("Erro ao garantir linha de efetivo: " + uErr.message);
-      return { id: (upserted as any).id as string };
+      if (upserted?.id) return { id: upserted.id as string };
+      const { data: concorrente, error: concErr } = await supabase.from("frequencia_profissional")
+        .select("id").eq("frequencia_id", (freq as any).id).eq("profissional_id", data.profissional_id)
+        .is("deleted_at", null).maybeSingle();
+      if (concErr || !concorrente) throw new Error("A linha mudou durante a operação. Atualize a página.");
+      return { id: concorrente.id };
     } catch (err: any) {
       console.error("[garantirLinhaFolha] Erro crítico:", err);
       // Retornamos um objeto de erro em vez de lançar exceção para evitar tela branca no React

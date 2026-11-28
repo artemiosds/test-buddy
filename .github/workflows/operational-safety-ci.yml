@@ -2,7 +2,7 @@ name: Validar segurança operacional e dashboard
 
 on:
   push:
-    branches: [main]
+    branches: [main, "validacao/folhas-contingencia-20261127"]
     paths:
       - "src/lib/central-comando-resumo*"
       - "src/components/dashboard/**"
@@ -15,6 +15,11 @@ on:
       - "src/lib/alertas-institucionais.server.ts"
       - "src/lib/notificar-competencia.server.ts"
       - "src/lib/frequencia-status-sincronizacao*"
+      - "src/lib/folha-contingencia-cache*"
+      - "src/lib/folha-protecao-operacional*"
+      - "src/lib/frequencia-linha.functions.ts"
+      - "src/hooks/use-folha-contingencia.ts"
+      - "src/components/frequencias/BannerRecuperacaoContingencia.tsx"
       - "src/lib/cobranca-folhas*"
       - "src/lib/cobranca-correcao*"
       - "src/lib/prazo-envio-etapas*"
@@ -88,5 +93,14 @@ jobs:
           src/lib/piso-conferencia-diagnostico.test.ts
           src/lib/piso-fopag-parser.test.ts
           src/lib/piso-conferencia-ministerio.test.ts
+          src/lib/folha-contingencia-cache.test.ts
+          src/lib/folha-protecao-operacional.test.ts
+      - name: Suite completa de regressão
+        if: always()
+        run: npx vitest run
+      - name: Verificação TypeScript estrita
+        if: always()
+        run: npx tsc --noEmit
       - name: Compilar aplicação
+        if: always()
         run: npm run build

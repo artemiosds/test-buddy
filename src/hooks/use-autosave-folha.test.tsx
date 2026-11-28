@@ -40,6 +40,26 @@ describe("serial autosave regression", () => {
     expect(result.current.hasPending()).toBe(false);
     vi.restoreAllMocks();
   });
+  it("marks numeric input without scheduling a request, then flushes on commit", async () => {
+    vi.useFakeTimers();
+    const run = vi.fn(async () => true);
+    const { result } = renderHook(() => useAutosaveFolha({ enabled: true, run }));
+    act(() => { result.current.markPending(); vi.advanceTimersByTime(1000); });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.current.hasPending()).toBe(true);
+    await act(async () => { expect(await result.current.flush()).toBe(true); });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("saved");
+  });
+  it("does not report success when the sheet becomes read-only with pending changes", async () => {
+    const run = vi.fn(async () => true);
+    const { result, rerender } = renderHook(({ enabled }) => useAutosaveFolha({ enabled, run }), { initialProps: { enabled: true } });
+    act(() => { result.current.markPending(); });
+    rerender({ enabled: false });
+    await act(async () => { expect(await result.current.flush()).toBe(false); });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.current.hasPending()).toBe(true);
+  });
   it("does not save disabled sheets or invent work on flush", async () => {
     const run = vi.fn(async () => true);
     const { result, rerender } = renderHook(({ enabled }) => useAutosaveFolha({ enabled, run }), { initialProps: { enabled: false } });

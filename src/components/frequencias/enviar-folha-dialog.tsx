@@ -64,7 +64,7 @@ export function EnviarFolhaDialog({
   statusLinha?: string;
   setorId?: string | null;
   enviando?: boolean;
-  onConfirm: () => void;
+  onConfirm: (setoresConfirmados?: string[]) => void;
   profissionaisSemDias?: ProfissionalSemDias[];
   setoresEnvio?: SetorEnvioResumo[];
 }) {
@@ -77,10 +77,10 @@ export function EnviarFolhaDialog({
   // Conferência puramente informativa: não altera onConfirm ou validações.
   const achados = auditarPreEnvioFolha({ profissionaisSemDias, setoresEnvio });
   const setoresJaEnviados = (setoresEnvio ?? []).filter((setor) => setor.jaEnviado).length;
-  const temEnvioParcialSetorial =
-    (setoresEnvio?.length ?? 0) > 0 &&
-    setoresJaEnviados > 0 &&
-    setoresJaEnviados < (setoresEnvio?.length ?? 0);
+  const envioGeralSetorial = !setorId && (setoresEnvio?.length ?? 0) > 0;
+  const setoresPendentes = (setoresEnvio ?? []).filter(s => !s.jaEnviado &&
+    ["rascunho", "com_pendencias", "rejeitada", "devolvida"].includes(s.status.toLowerCase()));
+  const temEnvioSetorial = envioGeralSetorial && setoresPendentes.length > 0;
 
   const { data: submissaoId, isFetching } = useQuery({
     queryKey: ["submissao-folha", competenciaId, unidadeId, setorId],
@@ -193,10 +193,10 @@ export function EnviarFolhaDialog({
           </section>
         )}
 
-        {temEnvioParcialSetorial && (
+        {temEnvioSetorial && (
           <section className="rounded-lg border border-sky-500/30 bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-500/10 dark:text-sky-100">
             <p className="font-semibold">
-              Resumo dos setores: {setoresJaEnviados} de {setoresEnvio?.length} já enviados.
+              Envio coletivo: {setoresPendentes.length} de {setoresEnvio?.length} setores serão enviados. ({setoresJaEnviados} já enviados.)
             </p>
             <p className="mt-1 text-xs text-sky-800 dark:text-sky-100/80">
               Somente os setores pendentes serão enviados agora. Os setores já enviados serão preservados.
@@ -212,7 +212,7 @@ export function EnviarFolhaDialog({
                   <div className="min-w-0">
                     <p className="font-medium">{setor.nome}</p>
                     <p className={setor.jaEnviado ? "text-xs text-emerald-700 dark:text-emerald-200" : "text-xs text-amber-700 dark:text-amber-200"}>
-                      {setor.jaEnviado ? "Já enviado para análise" : "Será enviado agora"}
+                      {setor.jaEnviado ? "Já enviado para análise" : setoresPendentes.some(s => s.id === setor.id) ? "Será enviado agora" : "Não incluído neste envio"}
                     </p>
                   </div>
                 </li>
@@ -263,20 +263,19 @@ export function EnviarFolhaDialog({
                 return;
               }
               pendentesRef.current = [];
-              onConfirm();
+              onConfirm(envioGeralSetorial ? setoresPendentes.map(s => s.id) : undefined);
             }}
-            disabled={enviando || descartando}
+            disabled={enviando || descartando || (envioGeralSetorial && !setoresPendentes.length)}
           >
             {enviando ? (
               <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
             ) : (
               <Send className="mr-1.5 h-4 w-4" />
             )}
-            {temEnvioParcialSetorial
-              ? "Enviar setores pendentes"
-              : temProfissionaisSemDias
-                ? "Confirmar envio mesmo assim"
-                : "Confirmar envio"}
+            {temEnvioSetorial
+              ? `Enviar todos os ${setoresPendentes.length} setores pendentes`
+              : setorId ? "Enviar somente este setor"
+              : temProfissionaisSemDias ? "Confirmar envio mesmo assim" : "Confirmar envio"}
           </Button>
         </DialogFooter>
       </DialogContent>

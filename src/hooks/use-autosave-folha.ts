@@ -51,9 +51,9 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * Chamadas concorrentes aguardam a MESMA promise.
    */
   const drain = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
     if (processingRef.current) return processingRef.current;
     if (!pendingRef.current) return true;
+    if (!enabledRef.current) return false;
 
     const work = (async () => {
       setStatus("saving");
@@ -78,6 +78,7 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
         }
       }
 
+      if (pendingRef.current) { setStatus("error"); return false; }
       setStatus("saved");
       return true;
     })();
@@ -90,15 +91,21 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
     }
   }, []);
 
-  const schedule = useCallback(() => {
+  const markPending = useCallback(() => {
     if (!enabledRef.current) return;
     pendingRef.current = true;
+    if (!processingRef.current) setStatus("idle");
+  }, []);
+
+  const schedule = useCallback(() => {
+    if (!enabledRef.current) return;
+    markPending();
     clearTimer();
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       void drain();
     }, delay);
-  }, [clearTimer, delay, drain]);
+  }, [clearTimer, delay, drain, markPending]);
 
   /**
    * Marca uma NOVA edição para gravação imediata e aguarda o backend.
@@ -106,7 +113,7 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * processada logo depois, sem concorrência.
    */
   const saveNow = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
+    if (!enabledRef.current) return !pendingRef.current && !processingRef.current;
     clearTimer();
     pendingRef.current = true;
     if (processingRef.current) return processingRef.current;
@@ -119,10 +126,10 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * Não cria rodada extra quando uma gravação já está em andamento.
    */
   const flush = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
     clearTimer();
     if (processingRef.current) return processingRef.current;
     if (!pendingRef.current) return true;
+    if (!enabledRef.current) return false;
     return drain();
   }, [clearTimer, drain]);
 
@@ -149,5 +156,5 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
 
   useEffect(() => () => clearTimer(), [clearTimer]);
 
-  return { status, schedule, saveNow, flush, retry, discardPending, hasPending };
+  return { status, schedule, markPending, saveNow, flush, retry, discardPending, hasPending };
 }

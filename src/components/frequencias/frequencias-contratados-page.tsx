@@ -1,3 +1,6 @@
+import { chaveContingencia, lerContingencia, confirmarContingencia, avaliarRecuperacao, descartarContingencia } from "@/lib/folha-contingencia-cache";
+import { useFolhaContingencia } from "@/hooks/use-folha-contingencia";
+import { BannerRecuperacaoContingencia } from "./BannerRecuperacaoContingencia";
 import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -218,7 +221,7 @@ function formatContaBancaria(
     return null;
   }
 
-const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, idx, lotacaoLabel, lotacaoFull, openDossie, updateCampo }: {
+const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, idx, lotacaoLabel, lotacaoFull, openDossie, updateCampo, digitarCampoNumerico }: {
   it: any;
   conf: ProfConferencia;
   l: LinhaState;
@@ -228,6 +231,7 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
   lotacaoFull: string | undefined;
   openDossie: (prof: ProfConferencia) => void;
   updateCampo: (pid: string, campo: keyof LinhaState, valor: number | string) => void;
+  digitarCampoNumerico: (pid: string, campo: keyof LinhaState, valor: number | string) => void;
 }) {
   const p = it.profissional;
                 const situ = derivarSituacao(conf);
@@ -319,6 +323,7 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                                     ? validateHoras
                                     : validateGeneric
                             }
+                            onInput={(v) => digitarCampoNumerico(p.id, c, v)}
                             onChange={(v) => updateCampo(p.id, c, v)}
                           />
                         </td>
@@ -360,7 +365,7 @@ export function FrequenciasContratadosPage() {
   const search = useSearch({ from: "/_authenticated/frequencia/contratados" });
   const navigate = useNavigate({ from: "/frequencia/contratados" });
   const [enviarAberto, setEnviarAberto] = useState(false);
-  const { has } = usePermissions();
+  const { has, data: authUser } = usePermissions();
   const { data: me } = useCurrentUser();
   const { data: compAtiva } = useCompetenciaAtiva();
   const { isGlobal, unidadesPermitidas, unidadePadraoId } = useUnitScope();
@@ -700,16 +705,21 @@ export function FrequenciasContratadosPage() {
   });
 
   // Estado local editável
+  const escopoGrade = [competenciaId, unidadeId, ...(setorFilterValido.length === (setoresOpts?.length ?? 0) ? [] : setorFilterValido).slice().sort()].join(":");
+  const escopoGradeRef = useRef<string | null>(null);
+  const [recarregarGrade, setRecarregarGrade] = useState(0);
   const [linhas, setLinhas] = useState<Record<string, LinhaState>>({});
   useEffect(() => {
     if (!folha) return;
+    const mesmoEscopo = escopoGradeRef.current === escopoGrade;
+    escopoGradeRef.current = escopoGrade;
     setLinhas((prev) => {
       const next: Record<string, LinhaState> = {};
       for (const item of folha) {
         const l = item.linha;
         const anterior = prev[item.profissional.id];
         // Nunca sobrescreve valores digitados e ainda não salvos (refetch/realtime).
-        if (anterior?._dirty) {
+        if (mesmoEscopo && anterior?._dirty) {
           next[item.profissional.id] = anterior;
           continue;
         }
@@ -730,7 +740,7 @@ export function FrequenciasContratadosPage() {
       }
       return next;
     });
-  }, [folha]);
+  }, [folha, escopoGrade, recarregarGrade]);
 
   const consolidacaoSetorial = useMemo(() => {
     const total = (setoresOpts ?? []).length;
@@ -817,6 +827,16 @@ export function FrequenciasContratadosPage() {
 
   const canEditRef = useRef(canEdit);
   canEditRef.current = canEdit;
+  const chaveRascunho = has("frequencia.visualizar") && has("frequencia.editar") && !isGlobalView && !!unidadeSel && !!setoresOpts ? chaveContingencia({
+    usuario: me?.id === authUser?.id ? me?.id : undefined,
+    secretaria: me?.secretaria_id,
+    tipo: "contratados",
+    competencia: competenciaId, unidade: unidadeId,
+    setores: setorFilterValido.length === (setoresOpts?.length ?? 0) ? [] : setorFilterValido,
+  }) : null;
+  const contingencia = useFolhaContingencia(chaveRascunho, !!folha && !isFetching);
+  const registrarRascunho = contingencia.registrar;
+
 
   const autosaveRun = useCallback(async () => {
     if (!canEditRef.current || !competenciaId || !unidadeId) return false;
@@ -824,6 +844,7 @@ export function FrequenciasContratadosPage() {
     if (!pendentes.length) return false;
 
     const list = pendentes.map(mapLinhaPayloadContratados);
+    const snapshotContingencia = lerContingencia(chaveRascunho);
     const snapshot = new Map<string, string>(
       list.map((p: any) => [p.profissional_id as string, JSON.stringify(p)]),
     );
@@ -869,6 +890,8 @@ export function FrequenciasContratadosPage() {
       processadas = result.processadas;
     }
     if (processadas !== list.length) return false;
+    // Limpa somente as revisões locais incluídas na gravação confirmada.
+    confirmarContingencia(chaveRascunho, snapshotContingencia, list);
 
     // Limpa o "sujo" apenas das linhas cujo conteúdo não mudou durante o envio.
     setLinhas((prev) => {
@@ -900,7 +923,7 @@ export function FrequenciasContratadosPage() {
       console.error("[autosave contratados] Falha ao atualizar consultas após gravação confirmada:", error);
     });
     return true;
-  }, [competenciaId, unidadeId, setorUnico, setorFilter, setoresOpts?.length, folha, salvarFn, qc]);
+  }, [competenciaId, unidadeId, setorUnico, setorFilter, setoresOpts?.length, folha, salvarFn, qc, chaveRascunho]);
 
   const autosave = useAutosaveFolha({
     enabled: canEdit,
@@ -922,6 +945,34 @@ export function FrequenciasContratadosPage() {
       autosaveRef.current.hasPending(),
     [],
   );
+
+  const restaurarRascunho = () => {
+    if (!canEdit || isFetching || temAlteracoesPendentes() || !chaveRascunho) return;
+    const revisoes = new Set(contingencia.itens.map(a => a.revisao));
+    const rascunho = lerContingencia(chaveRascunho).filter(a => revisoes.has(a.revisao));
+    const servidor = new Map<string, { linha: Record<string, unknown> | null; editavel: boolean }>();
+    for (const it of (folha ?? [])) {
+      const l = linhasRef.current[it.profissional.id];
+      servidor.set(it.profissional.id, { linha: it.linha ?? null,
+        editavel: !!l && !readonlyLinha(l) });
+    }
+    const resultado = avaliarRecuperacao(rascunho, servidor, new Set<string>([...CAMPOS_NUM, "observacoes"]));
+    descartarContingencia(chaveRascunho, resultado.confirmadas);
+    const next = { ...linhasRef.current };
+    for (const a of resultado.restauraveis) {
+      const l = next[a.profissionalId];
+      if (l) next[a.profissionalId] = { ...l, [a.campo]: a.valor, _dirty: true };
+    }
+    contingencia.atualizar(resultado.conflitos);
+    if (resultado.restauraveis.length) {
+      linhasRef.current = next;
+      setLinhas(next);
+      autosaveRef.current.schedule();
+      toast.success("Alterações recuperadas. Aguardando confirmação do salvamento.");
+    }
+    if (resultado.conflitos.length) toast.warning("Algumas alterações não puderam ser restauradas: a folha ou os valores do servidor mudaram. O rascunho permanece disponível.");
+    else if (!resultado.restauraveis.length) toast.info("As alterações recuperáveis já constam no servidor.");
+  };
 
   useBlocker({
     shouldBlockFn: async () => {
@@ -955,24 +1006,38 @@ export function FrequenciasContratadosPage() {
       );
       if (sairMesmoAssim) {
         autosaveRef.current.discardPending();
+        // O rascunho permanece no dispositivo, vinculado ao contexto abandonado.
+        linhasRef.current = {};
+        setLinhas({});
+        setRecarregarGrade(n => n + 1);
         aplicar();
       }
     },
     [temAlteracoesPendentes],
   );
 
-  const updateCampo = useCallback((pid: string, campo: keyof LinhaState, valor: number | string) => {
+  const atualizarCampoLocal = useCallback((pid: string, campo: keyof LinhaState, valor: number | string) => {
     const cur = linhasRef.current[pid];
     if (!cur) return;
+    registrarRascunho([{ profissionalId: pid, campo, anterior: cur[campo], valor }]);
     const next = { ...linhasRef.current, [pid]: { ...cur, [campo]: valor, _dirty: true } };
     linhasRef.current = next;
     setLinhas(next);
 
-    // Autosalve: campos numéricos chegam aqui no onBlur (grava na hora);
-    // texto livre usa debounce enquanto o usuário digita.
+  }, [registrarRascunho]);
+
+  const digitarCampoNumerico = useCallback((pid: string, campo: keyof LinhaState, valor: number | string) => {
+    atualizarCampoLocal(pid, campo, valor);
+    // Mantém o commit numérico no blur; a navegação/flush também protege o valor.
+    autosaveRef.current.markPending();
+  }, [atualizarCampoLocal]);
+
+  const updateCampo = useCallback((pid: string, campo: keyof LinhaState, valor: number | string) => {
+    atualizarCampoLocal(pid, campo, valor);
+    // O commit de Contratados continua ocorrendo ao sair da célula.
     if (campo === "observacoes") autosaveRef.current.schedule();
     else void autosaveRef.current.saveNow();
-  }, []);
+  }, [atualizarCampoLocal]);
 
   const mSalvar = useMutation({
     mutationFn: async () => {
@@ -1002,7 +1067,7 @@ export function FrequenciasContratadosPage() {
   });
 
   const mEnviar = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (setoresConfirmados?: string[]) => {
       if (offlineGuard()) throw new Error("Offline");
 
       if (temAlteracoesPendentes()) {
@@ -1015,7 +1080,7 @@ export function FrequenciasContratadosPage() {
       const sId = (setorFilter.length > 0 && setorFilter.length !== (setoresOpts?.length ?? 0))
         ? setorFilter[0]
         : undefined;
-      return enviarFn({ data: { competencia_id: competenciaId, unidade_id: unidadeId, setor_id: sId } });
+      return enviarFn({ data: { competencia_id: competenciaId, unidade_id: unidadeId, setor_id: sId, setores_confirmados: setoresConfirmados } });
     },
     onSuccess: (r: any) => {
       toast.success(`Enviado para aprovação (${r?.enviadas ?? 0} linhas).`);
@@ -1379,8 +1444,9 @@ export function FrequenciasContratadosPage() {
       const rStart = rowIdsAll.indexOf(rowId);
       const cStart = colKeysAll.indexOf(colKey);
       if (rStart < 0 || cStart < 0) return;
-      setLinhas((prev) => {
-        const next = { ...prev };
+      {
+        const next = { ...linhasRef.current };
+        const mudancas: { profissionalId: string; campo: string; anterior: unknown; valor: unknown }[] = [];
         let touched = 0;
         matrix.forEach((row, dr) => {
           row.forEach((cell, dc) => {
@@ -1392,19 +1458,21 @@ export function FrequenciasContratadosPage() {
             const raw = String(cell ?? "").trim();
             const n = normalizarParaSoma(raw);
             const finalValue = /^-?\d+([.,]\d+)?$/.test(raw) ? n : raw;
+            mudancas.push({ profissionalId: rId, campo: cKey, anterior: cur[cKey as keyof LinhaState], valor: finalValue });
             next[rId] = { ...cur, [cKey]: finalValue, _dirty: true };
             touched++;
           });
         });
         if (touched) toast.success(`${touched} valor(es) colado(s).`);
         if (touched) {
+          registrarRascunho(mudancas);
           linhasRef.current = next;
+          setLinhas(next);
           void autosaveRef.current.saveNow();
         }
-        return next;
-      });
+      }
     },
-    [rowIdsAll, colKeysAll],
+    [rowIdsAll, colKeysAll, registrarRascunho],
   );
 
 
@@ -1442,6 +1510,9 @@ export function FrequenciasContratadosPage() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Contratados" />
+      <BannerRecuperacaoContingencia quantidade={contingencia.itens.length}
+        disabled={!canEdit || isFetching || temAlteracoesPendentes()}
+        onRestore={restaurarRascunho} onDiscard={contingencia.descartar} />
       {prazoBloqueado && (
         <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1784,7 +1855,7 @@ export function FrequenciasContratadosPage() {
                 const lot = lotacaoDe(conf);
                 return <LinhaContratadoRow key={p.id} it={it} conf={conf} l={l}
                   ro={readonlyLinha(l)} idx={idx} lotacaoLabel={lot?.label} lotacaoFull={lot?.full}
-                  openDossie={openDossie} updateCampo={updateCampo} />;
+                  openDossie={openDossie} updateCampo={updateCampo} digitarCampoNumerico={digitarCampoNumerico} />;
               })}
             </ErpTbody>
             <tfoot>
@@ -1880,7 +1951,7 @@ export function FrequenciasContratadosPage() {
         statusLinha={folhaStatusUnificado}
         setorId={setorFilter.length === 1 && setorFilter.length !== (setoresOpts?.length ?? 0) ? setorFilter[0] : null}
         enviando={mEnviar.isPending}
-        onConfirm={() => mEnviar.mutate()}
+        onConfirm={(setoresConfirmados) => mEnviar.mutate(setoresConfirmados)}
         profissionaisSemDias={profissionaisSemDias}
         setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? consolidacaoSetorial.setoresEnvio : undefined}
       />

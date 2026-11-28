@@ -1,3 +1,4 @@
+import { validarEnvioColetivo, folhaFinal, MSG_FOLHA_FINAL } from "./folha-protecao-operacional";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { waitUntil } from "@vercel/functions";
@@ -46,6 +47,7 @@ const EnviarSchema = z.object({
   competencia_id: z.string().uuid(),
   unidade_id: z.string().uuid(),
   setor_id: z.string().uuid().optional(),
+  setores_confirmados: z.array(z.string().uuid()).optional(),
 });
 
 
@@ -287,7 +289,7 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
     if (profIds.length) {
       const { data: fs, error: fErr } = await supabase
         .from("frequencias_contratados")
-        .select("status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, profissional_id, competencia_id, unidade_id")
+        .select("status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, profissional_id, competencia_id, unidade_id, updated_at")
         .eq("competencia_id", data.competencia_id)
         .eq("unidade_id", data.unidade_id)
         .in("profissional_id", profIds)
@@ -458,7 +460,7 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
         ["aprovada", "aprovadas", "arquivada"].includes(String(folha.status ?? "").toLowerCase()),
       );
       if (folhaBloqueada) {
-        throw new Error("Folha aprovada ou arquivada — frequência de contratados em modo somente leitura.");
+        throw new Error(MSG_FOLHA_FINAL);
       }
     }
 
@@ -489,10 +491,11 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
 
     // Proteção: profissionais que não estão ativos (férias/licença/afastamento…)
     // não recebem lançamentos numéricos — os campos são zerados no banco.
-    const { data: profsStatus } = await supabase
+    const { data: profsStatus, error: profsStatusErr } = await supabase
       .from("profissionais")
-      .select("id, status")
+      .select("id, status, setor_id, unidade_id")
       .in("id", profIds);
+    if (profsStatusErr) throw new Error(profsStatusErr.message);
     // Férias/licença/afastamento mantêm os lançamentos digitados (Incentivo, HE…);
     // apenas desligados/inativos têm os campos numéricos zerados.
     const naoAtivos = new Set(
@@ -507,7 +510,7 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       const ex = byProf.get(l.profissional_id);
       const statusExistente = String(ex?.status ?? "").toLowerCase();
       if (ex && ["aprovada", "aprovadas", "arquivada"].includes(statusExistente)) {
-        throw new Error("Frequência aprovada ou arquivada — registro em modo somente leitura.");
+        throw new Error(MSG_FOLHA_FINAL);
       }
 
       // Mantém as regras existentes para linhas enviadas/em análise nos demais casos.
@@ -573,6 +576,21 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
     }
 
     if (allRows.length) {
+      // Reconsulta imediatamente antes da escrita, inclusive os setores dos profissionais na visão Geral.
+      if (competenciaUnidade?.id) {
+        const setoresAfetados = new Set((profsStatus ?? []).filter(p => p.unidade_id === data.unidade_id && p.setor_id).map(p => p.setor_id));
+        if (data.setor_id) setoresAfetados.add(data.setor_id);
+        const { data: atuais, error: atuaisErr } = await supabase.from("frequencias")
+          .select("status, setor_id").eq("competencia_unidade_id", competenciaUnidade.id)
+          .eq("tipo", "contratados").is("deleted_at", null);
+        if (atuaisErr) throw new Error(atuaisErr.message);
+        if ((atuais ?? []).some(f => folhaFinal(f.status) && (f.setor_id ? setoresAfetados.has(f.setor_id) : !data.setor_id))) throw new Error(MSG_FOLHA_FINAL);
+      }
+      const { data: linhasAtuais, error: linhasAtuaisErr } = await supabase.from("frequencias_contratados")
+        .select("status").eq("competencia_id", data.competencia_id).eq("unidade_id", data.unidade_id)
+        .in("profissional_id", profIds).is("deleted_at", null);
+      if (linhasAtuaisErr) throw new Error(linhasAtuaisErr.message);
+      if ((linhasAtuais ?? []).some(l => folhaFinal(l.status))) throw new Error(MSG_FOLHA_FINAL);
       // Upsert atômico de todas as linhas (novas e existentes)
       const { error } = await (supabase.from("frequencias_contratados") as any)
         .upsert(allRows, { onConflict: "competencia_id, unidade_id, profissional_id" });
@@ -635,6 +653,7 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
 
     let folhasCandidatas: any[];
     if (setorSolicitado) {
+      if (data.setores_confirmados?.length) throw new Error("O escopo do envio mudou. Confirme novamente.");
       const selecionada = folhasSetoriais.find((f: any) => String(f.setor_id) === setorSolicitado);
       if (!selecionada) throw new Error("Não foi possível localizar a folha deste setor.");
       if (!folhaPodeSerEnviada(selecionada.status)) {
@@ -642,7 +661,11 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
       }
       folhasCandidatas = [selecionada];
     } else if (setores.length > 0) {
-      const setoresPendentes = folhasSetoriais.filter((f: any) => folhaPodeSerEnviada(f.status));
+      const ativos = new Set(setores.map((s: { id: string }) => String(s.id)));
+      const setoresPendentes = folhasSetoriais.filter((f: { setor_id: string | null; status: string }) =>
+        !!f.setor_id && ativos.has(String(f.setor_id)) && folhaPodeSerEnviada(f.status),
+      );
+      validarEnvioColetivo(data.setores_confirmados, setoresPendentes.map((f: { setor_id: string }) => String(f.setor_id)));
       if (!setoresPendentes.length) {
         throw new Error("Todos os setores desta unidade já foram enviados para análise.");
       }
@@ -651,6 +674,7 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
         ...(folhaGeral && folhaPodeSerEnviada(folhaGeral.status) ? [folhaGeral] : []),
       ];
     } else {
+      if (data.setores_confirmados?.length) throw new Error("O escopo do envio mudou. Confirme novamente.");
       if (!folhaGeral || !folhaPodeSerEnviada(folhaGeral.status)) {
         throw new Error("Esta folha já foi enviada para análise. O envio não será repetido.");
       }
