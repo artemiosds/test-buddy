@@ -17,7 +17,7 @@ on:
       - "src/lib/frequencia-status-sincronizacao*"
       - "src/lib/cobranca-folhas*"
       - "src/lib/cobranca-correcao*"
-      - "src/lib/prazo-envio-etapas*"
+      - "src/lib/prazo-envio*"
       - "src/routes/api/public/hooks/deadline-check.ts"
       - "src/lib/auditoria-inteligente-folhas*"
       - "src/components/frequencias/enviar-folha-dialog.tsx"
@@ -75,6 +75,7 @@ jobs:
           src/lib/frequencia-status-unidade.test.ts
           src/lib/cobranca-folhas.test.ts
           src/lib/cobranca-correcao.test.ts
+          src/lib/prazo-envio.test.ts
           src/lib/prazo-envio-etapas.test.ts
           src/lib/auditoria-inteligente-folhas.test.ts
           src/hooks/use-autosave-folha.test.tsx

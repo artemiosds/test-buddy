@@ -5,7 +5,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, EVENTOS, ensurePermission, emitEvento } from "./authz.server";
 import { orquestrarSincronizacao } from "./frequencia-sincronizacao.functions";
 import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
-import { assertPrazoEnvio } from "./prazo-envio";
+import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "./prazo-envio";
 import { assertAcessoGlobal } from "./acesso-global.server";
 
 const VAL = z.union([z.number(), z.string()]).default(0);
@@ -576,7 +576,13 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_EDITAR);
-    await assertPrazoEnvio(supabase, userId, data.competencia_id);
+    const politicaPrazo = await politicaPrazoEnvio(supabase, userId, data.competencia_id);
+    if (politicaPrazo === "bloqueado") throw new Error(MSG_PRAZO_ENCERRADO);
+    const retificando = politicaPrazo === "retificacao";
+    const setorPrazo = normalizarSetorId(data.setor_id) ?? null;
+    const devolvidas = retificando ? await folhasEmRetificacao(supabase, data.competencia_id, data.unidade_id, "efetivos") : [];
+    const folhaRetificacao = devolvidas.find(f => f.setor_id === setorPrazo);
+    if (retificando && !folhaRetificacao) throw new Error(MSG_PRAZO_ENCERRADO);
 
     const { data: comp, error: cErr } = await supabase
       .from("competencias")
@@ -663,10 +669,21 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
         .map((p: any) => p.id as string),
     );
 
+    if (retificando && profIds.length) {
+      const { data: profsPrazo, error: profsPrazoErr } = await supabase.from("profissionais")
+        .select("id, unidade_id, setor_id").in("id", profIds).is("deleted_at", null);
+      if (profsPrazoErr) throw new Error(profsPrazoErr.message);
+      const permitidos = new Set((profsPrazo ?? []).filter(p =>
+        p.unidade_id === data.unidade_id && (p.setor_id ?? null) === setorPrazo
+      ).map(p => p.id));
+      if (profIds.some(id => !permitidos.has(id))) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
     const allRows: any[] = [];
 
     for (const l of data.linhas) {
       const ex = byProf.get(l.profissional_id);
+      if (retificando && ((ex as any)?.frequencia_id ?? frequencia_id) !== folhaRetificacao?.id) throw new Error(MSG_PRAZO_ENCERRADO);
+      if (retificando && !emRetificacao(statusFolhaExistentePorId.get(frequencia_id))) throw new Error(MSG_PRAZO_ENCERRADO);
       const statusLinha = (ex?.status_linha ?? "pendente") as string;
       const statusFolhaExistente = ex
         ? statusFolhaExistentePorId.get(String((ex as any).frequencia_id)) ?? ""
@@ -789,7 +806,15 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_ENVIAR);
-    await assertPrazoEnvio(supabase, userId, data.competencia_id);
+    const politicaPrazo = await politicaPrazoEnvio(supabase, userId, data.competencia_id);
+    if (politicaPrazo === "bloqueado") throw new Error(MSG_PRAZO_ENCERRADO);
+    const retificando = politicaPrazo === "retificacao";
+    const setorPrazo = normalizarSetorId(data.setor_id) ?? null;
+    const devolvidas = retificando ? await folhasEmRetificacao(supabase, data.competencia_id, data.unidade_id, "efetivos") : [];
+    if (retificando && !devolvidas.some(f => !setorPrazo || f.setor_id === setorPrazo)) throw new Error(MSG_PRAZO_ENCERRADO);
+    const { data: competenciaEnvio, error: competenciaEnvioErr } = await supabase.from("competencias").select("status").eq("id", data.competencia_id).maybeSingle();
+    if (competenciaEnvioErr) throw new Error(competenciaEnvioErr.message);
+    if (!competenciaEnvio || ["encerrada", "arquivada"].includes(String(competenciaEnvio.status))) throw new Error("Competência encerrada — envio bloqueado.");
 
     const { frequencia_id, frequencia_status, competencia_unidade_id } = await ensureFolhaEfetivos(
       { supabase, userId },
@@ -814,13 +839,13 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
       }
       folhasAlvo = [selecionada];
     } else if (setores.length > 0) {
-      const setoresPendentes = folhasSetoriais.filter((f: any) => folhaPodeSerEnviada(f.status));
-      if (!setoresPendentes.length) {
+      const setoresPendentes = folhasSetoriais.filter((f: any) => folhaPodeSerEnviada(f.status) && (!retificando || emRetificacao(f.status)));
+      if (!setoresPendentes.length && !(retificando && folhaGeral && emRetificacao(folhaGeral.status))) {
         throw new Error("Todos os setores desta unidade já foram enviados para análise.");
       }
       folhasAlvo = [
         ...setoresPendentes,
-        ...(folhaGeral && folhaPodeSerEnviada(folhaGeral.status) ? [folhaGeral] : []),
+        ...(folhaGeral && folhaPodeSerEnviada(folhaGeral.status) && (!retificando || emRetificacao(folhaGeral.status)) ? [folhaGeral] : []),
       ];
     } else {
       if (!folhaGeral || !folhaPodeSerEnviada(folhaGeral.status)) {
@@ -828,6 +853,13 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
       }
       folhasAlvo = [folhaGeral];
     }
+
+    if (retificando) {
+      const idsPermitidos = new Set(devolvidas.map(f => f.id));
+      folhasAlvo = folhasAlvo.filter(f => idsPermitidos.has(f.id) && emRetificacao(f.status));
+      if (!folhasAlvo.length) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
+    const statusPermitidosEnvio = retificando ? [...STATUS_RETIFICACAO] : [...STATUS_FOLHAS_PENDENTES_ENVIO];
 
     const folhaIdsAlvo = folhasAlvo.map((f) => f.id);
 
@@ -876,7 +908,7 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
       .from("frequencias")
       .update({ status: "enviada", data_envio: now, enviada_por: userId, updated_by: userId } as never)
       .in("id", folhaIdsAlvo)
-      .in("status", [...STATUS_FOLHAS_PENDENTES_ENVIO])
+      .in("status", statusPermitidosEnvio)
       .select("id");
     if (marcarErr) throw new Error(marcarErr.message);
 

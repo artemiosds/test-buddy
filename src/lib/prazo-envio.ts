@@ -31,14 +31,23 @@ export function temBypassPrazo(perfilCodigo?: string | null, isMaster?: boolean)
   );
 }
 
+export const STATUS_RETIFICACAO = ["devolvida", "com_pendencias", "rejeitada"] as const;
+export const MSG_RETIFICACAO = "Esta folha foi devolvida pela Gestão para retificação de pendências. A edição e o reenvio estão liberados para a sua unidade.";
+
+export function emRetificacao(status?: string | null): boolean {
+  return (STATUS_RETIFICACAO as readonly string[]).includes(String(status ?? "").toLowerCase());
+}
+
 /** Bloqueio efetivo: diretor de unidade (sem bypass) com prazo vencido. */
 export function bloqueadoPorPrazo(opts: {
   prazo?: string | null;
   perfilCodigo?: string | null;
   isMaster?: boolean;
   agora?: Date;
+  statusFolha?: string | null;
 }): boolean {
   if (temBypassPrazo(opts.perfilCodigo, opts.isMaster)) return false;
+  if (normalizarPerfil(opts.perfilCodigo) === PERFIS.DIRETOR_UNIDADE && emRetificacao(opts.statusFolha)) return false;
   return prazoEnvioExpirado(opts.prazo, opts.agora ?? new Date());
 }
 
@@ -46,21 +55,23 @@ export function bloqueadoPorPrazo(opts: {
  * Validação server-side. Lança erro de permissão quando o requisitante é
  * Diretor de Unidade e o prazo de envio já expirou.
  */
-export async function assertPrazoEnvio(
+export async function politicaPrazoEnvio(
   supabase: any,
   userId: string,
   competenciaId: string,
-): Promise<void> {
-  if (!competenciaId) return;
+): Promise<"livre" | "retificacao" | "bloqueado"> {
+  if (!competenciaId) return "bloqueado";
 
-  const { data: comp } = await supabase
+  const { data: comp, error: compErr } = await supabase
     .from("competencias")
     .select("prazo_envio")
     .eq("id", competenciaId)
     .maybeSingle();
 
+  if (compErr) throw new Error(compErr.message);
+  if (!comp) throw new Error("Competência não encontrada.");
   const prazo = (comp as any)?.prazo_envio as string | null | undefined;
-  if (!prazoEnvioExpirado(prazo)) return;
+  if (!prazoEnvioExpirado(prazo)) return "livre";
 
   const { data: isMasterRPC } = await supabase.rpc("is_master", { _user_id: userId });
   const { data: usuario } = await supabase
@@ -70,9 +81,40 @@ export async function assertPrazoEnvio(
     .maybeSingle();
   const codigo = ((usuario as any)?.perfil as any)?.codigo as string | undefined;
 
-  if (temBypassPrazo(codigo, isMasterRPC === true)) return;
+  if (temBypassPrazo(codigo, isMasterRPC === true)) return "livre";
+  return normalizarPerfil(codigo) === PERFIS.DIRETOR_UNIDADE ? "retificacao" : "bloqueado";
+}
 
+export async function assertPrazoEnvio(
+  supabase: any, userId: string, competenciaId: string, frequenciaId?: string,
+): Promise<void> {
+  const politica = await politicaPrazoEnvio(supabase, userId, competenciaId);
+  if (politica === "livre") return;
+  if (politica === "retificacao" && frequenciaId) {
+    const { data: freq, error } = await supabase.from("frequencias")
+      .select("status, competencia_unidades(competencia_id)")
+      .eq("id", frequenciaId).is("deleted_at", null).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (freq?.competencia_unidades?.competencia_id === competenciaId && emRetificacao(freq.status)) return;
+  }
   throw new Error(MSG_PRAZO_ENCERRADO);
+}
+
+/** Lê somente cabeçalhos reais; nunca cria rascunhos para liberar o prazo. */
+export async function folhasEmRetificacao(
+  supabase: any, competenciaId: string, unidadeId: string, tipo: "efetivos" | "contratados",
+): Promise<{ id: string; setor_id: string | null; status: string }[]> {
+  const { data: cu, error: cuErr } = await supabase.from("competencia_unidades")
+    .select("id").eq("competencia_id", competenciaId).eq("unidade_id", unidadeId)
+    .is("deleted_at", null).maybeSingle();
+  if (cuErr) throw new Error(cuErr.message);
+  if (!cu) return [];
+  const { data, error } = await supabase.from("frequencias")
+    .select("id, setor_id, status").eq("competencia_unidade_id", cu.id).eq("tipo", tipo)
+    .is("deleted_at", null).in("status", [...STATUS_RETIFICACAO]);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+
 }
 
 /** Mesma validação a partir de uma frequência (rota genérica). */
@@ -80,12 +122,16 @@ export async function assertPrazoEnvioPorFrequencia(
   supabase: any,
   userId: string,
   frequenciaId: string,
+  permitirRetificacao = true,
 ): Promise<void> {
-  const { data: freq } = await supabase
+  const { data: freq, error } = await supabase
     .from("frequencias")
     .select("competencia_unidades(competencia_id)")
     .eq("id", frequenciaId)
+    .is("deleted_at", null)
     .maybeSingle();
+  if (error) throw new Error(error.message);
   const competenciaId = (freq as any)?.competencia_unidades?.competencia_id as string | undefined;
-  if (competenciaId) await assertPrazoEnvio(supabase, userId, competenciaId);
+  if (!competenciaId) throw new Error("Frequência não encontrada.");
+  await assertPrazoEnvio(supabase, userId, competenciaId, permitirRetificacao ? frequenciaId : undefined);
 }

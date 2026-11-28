@@ -5,7 +5,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, EVENTOS, ensurePermission, emitEvento } from "./authz.server";
 import { orquestrarSincronizacao } from "./frequencia-sincronizacao.functions";
 import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
-import { assertPrazoEnvio } from "./prazo-envio";
+import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "./prazo-envio";
 import { linhaEditavel, MSG_LINHA_BLOQUEADA } from "./edicao-linha";
 import { assertAcessoGlobal } from "./acesso-global.server";
 
@@ -416,7 +416,13 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_EDITAR);
     await validarSetorDaUnidade(supabase, data.setor_id, data.unidade_id);
-    await assertPrazoEnvio(supabase, userId, data.competencia_id);
+    const politicaPrazo = await politicaPrazoEnvio(supabase, userId, data.competencia_id);
+    if (politicaPrazo === "bloqueado") throw new Error(MSG_PRAZO_ENCERRADO);
+    const retificando = politicaPrazo === "retificacao";
+    const setorPrazo = data.setor_id ?? null;
+    const devolvidas = retificando ? await folhasEmRetificacao(supabase, data.competencia_id, data.unidade_id, "contratados") : [];
+    const folhaRetificacao = devolvidas.find(f => f.setor_id === setorPrazo);
+    if (retificando && !folhaRetificacao) throw new Error(MSG_PRAZO_ENCERRADO);
 
     // Bloqueia edição se competência já estiver encerrada/arquivada.
     const { data: comp, error: cErr } = await supabase
@@ -501,6 +507,15 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
         .map((p: any) => p.id as string),
     );
 
+    if (retificando && profIds.length) {
+      const { data: profsPrazo, error: profsPrazoErr } = await supabase.from("profissionais")
+        .select("id, unidade_id, setor_id").in("id", profIds).is("deleted_at", null);
+      if (profsPrazoErr) throw new Error(profsPrazoErr.message);
+      const permitidos = new Set((profsPrazo ?? []).filter(p =>
+        p.unidade_id === data.unidade_id && (p.setor_id ?? null) === setorPrazo
+      ).map(p => p.id));
+      if (profIds.some(id => !permitidos.has(id))) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
     const allRows: Record<string, unknown>[] = [];
 
     for (const l of data.linhas) {
@@ -511,7 +526,7 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       }
 
       // Mantém as regras existentes para linhas enviadas/em análise nos demais casos.
-      if (!isMasterFinal && ex && ex.status !== "rascunho" && ex.status !== "rejeitada" && (ex.status as string) !== "devolvida") {
+      if (!isMasterFinal && ex && ex.status !== "rascunho" && !emRetificacao(ex.status) && !(retificando && ["enviada", "em_analise"].includes(statusExistente))) {
         throw new Error("Folha já enviada ou aprovada — não é possível editar sem perfil Master ou Gestor.");
       }
 
@@ -544,9 +559,9 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
         unidade_id: data.unidade_id,
         profissional_id: l.profissional_id,
         updated_by: userId,
-        status: l.status || (ex ? ex.status : "rascunho") || "rascunho",
-        aprovada_em: (l.status === "aprovada" && ex?.status !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
-        aprovada_por: (l.status === "aprovada" && ex?.status !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
+        status: retificando ? folhaRetificacao!.status : (l.status || (ex ? ex.status : "rascunho") || "rascunho"),
+        aprovada_em: (!retificando && l.status === "aprovada" && ex?.status !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
+        aprovada_por: (!retificando && l.status === "aprovada" && ex?.status !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
       };
 
       // Todas as linhas do lote precisam do mesmo conjunto de colunas (ver Efetivos).
@@ -613,7 +628,15 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_ENVIAR);
     await validarSetorDaUnidade(supabase, data.setor_id, data.unidade_id);
-    await assertPrazoEnvio(supabase, userId, data.competencia_id);
+    const politicaPrazo = await politicaPrazoEnvio(supabase, userId, data.competencia_id);
+    if (politicaPrazo === "bloqueado") throw new Error(MSG_PRAZO_ENCERRADO);
+    const retificando = politicaPrazo === "retificacao";
+    const setorPrazo = data.setor_id ?? null;
+    const devolvidas = retificando ? await folhasEmRetificacao(supabase, data.competencia_id, data.unidade_id, "contratados") : [];
+    if (retificando && !devolvidas.some(f => !setorPrazo || f.setor_id === setorPrazo)) throw new Error(MSG_PRAZO_ENCERRADO);
+    const { data: competenciaEnvio, error: competenciaEnvioErr } = await supabase.from("competencias").select("status").eq("id", data.competencia_id).maybeSingle();
+    if (competenciaEnvioErr) throw new Error(competenciaEnvioErr.message);
+    if (!competenciaEnvio || ["encerrada", "arquivada"].includes(String(competenciaEnvio.status))) throw new Error("Competência encerrada — envio bloqueado.");
 
     const { data: perfil } = await supabase
       .from("perfis")
@@ -642,13 +665,13 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
       }
       folhasCandidatas = [selecionada];
     } else if (setores.length > 0) {
-      const setoresPendentes = folhasSetoriais.filter((f: any) => folhaPodeSerEnviada(f.status));
-      if (!setoresPendentes.length) {
+      const setoresPendentes = folhasSetoriais.filter((f: any) => folhaPodeSerEnviada(f.status) && (!retificando || emRetificacao(f.status)));
+      if (!setoresPendentes.length && !(retificando && folhaGeral && emRetificacao(folhaGeral.status))) {
         throw new Error("Todos os setores desta unidade já foram enviados para análise.");
       }
       folhasCandidatas = [
         ...setoresPendentes,
-        ...(folhaGeral && folhaPodeSerEnviada(folhaGeral.status) ? [folhaGeral] : []),
+        ...(folhaGeral && folhaPodeSerEnviada(folhaGeral.status) && (!retificando || emRetificacao(folhaGeral.status)) ? [folhaGeral] : []),
       ];
     } else {
       if (!folhaGeral || !folhaPodeSerEnviada(folhaGeral.status)) {
@@ -656,6 +679,13 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
       }
       folhasCandidatas = [folhaGeral];
     }
+
+    if (retificando) {
+      const idsPermitidos = new Set(devolvidas.map(f => f.id));
+      folhasCandidatas = folhasCandidatas.filter(f => idsPermitidos.has(f.id) && emRetificacao(f.status));
+      if (!folhasCandidatas.length) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
+    const statusPermitidosEnvio = retificando ? [...STATUS_RETIFICACAO] : [...STATUS_FOLHAS_PENDENTES_ENVIO];
 
     // Claim atômico antes da atualização de linhas; já enviadas nunca são alvo.
     const now = new Date().toISOString();
@@ -668,7 +698,7 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
         updated_by: userId,
       } as never)
       .in("id", folhasCandidatas.map((f: any) => String(f.id)))
-      .in("status", [...STATUS_FOLHAS_PENDENTES_ENVIO])
+      .in("status", statusPermitidosEnvio)
       .select("id");
     if (marcarErr) throw new Error(marcarErr.message);
 

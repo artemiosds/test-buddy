@@ -49,7 +49,7 @@ import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import { useUnitScope } from "@/hooks/use-unit-scope";
 
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
-import { bloqueadoPorPrazo, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
+import { bloqueadoPorPrazo, emRetificacao, MSG_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
 import type { Database } from "@/integrations/supabase/types";
 import type { ItemContratado } from "@/lib/excel-folha-contratados";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -776,11 +776,21 @@ export function FrequenciasContratadosPage() {
   const isMaster = !!me?.is_master;
   const perfilCodigo = me?.perfil_codigo || "";
   const isDiretor = perfilCodigo === "DIRETOR_UNIDADE" || isMaster;
-  const prazoBloqueado = bloqueadoPorPrazo({
+  const prazoGeralBloqueado = bloqueadoPorPrazo({
     prazo: (compSel as any)?.prazo_envio,
     perfilCodigo,
     isMaster,
   });
+  const setorRetornado = (setorId?: string | null) => setorId
+    ? emRetificacao(statusSetoresRaw?.find(s => s.id === setorId)?.status)
+    : emRetificacao(summary?.status);
+  const setoresSelecionados = setorFilter.length ? setorFilter : (setoresOpts ?? []).map(s => String(s.id));
+  const retificacaoLiberada = prazoGeralBloqueado && !isGlobalView && !compFechada &&
+    perfilCodigo === "DIRETOR_UNIDADE" && (
+      setoresSelecionados.some(id => setorRetornado(id)) ||
+      (setorFilter.length === 0 || setorFilter.length === (setoresOpts?.length ?? 0)) && emRetificacao(summary?.status)
+    );
+  const prazoBloqueado = prazoGeralBloqueado && !retificacaoLiberada;
   // Visão consolidada e folhas aprovadas/arquivadas são sempre somente leitura.
   const folhaSomenteLeitura = ["aprovada", "aprovadas", "arquivada"].includes(
     String(folhaStatusUnificado ?? "").toLowerCase(),
@@ -792,10 +802,11 @@ export function FrequenciasContratadosPage() {
     !folhaSomenteLeitura &&
     has("frequencia.editar");
 
-  function readonlyLinha(l: LinhaState | undefined) {
+  function readonlyLinha(l: LinhaState | undefined, setorId?: string | null) {
     if (!l || !canEdit) return true;
     const statusLinha = String(l.status ?? "").toLowerCase();
     if (["aprovada", "aprovadas", "arquivada"].includes(statusLinha)) return true;
+    if (prazoGeralBloqueado) return !(retificacaoLiberada && setorRetornado(setorId));
     if (isMaster || perfilCodigo === "GESTOR") return false;
     return !(statusLinha === "rascunho" || statusLinha === "rejeitada" || statusLinha === "devolvida");
   }
@@ -829,7 +840,7 @@ export function FrequenciasContratadosPage() {
     );
 
     let processadas = 0;
-    if (setorFilter.length > 1 && setorFilter.length !== (setoresOpts?.length ?? 0)) {
+    if (retificacaoLiberada || (setorFilter.length > 1 && setorFilter.length !== (setoresOpts?.length ?? 0))) {
       const setorPorProfissional = new Map(
         ((folha ?? []) as any[]).map((it) => [
           it.profissional.id as string,
@@ -900,7 +911,7 @@ export function FrequenciasContratadosPage() {
       console.error("[autosave contratados] Falha ao atualizar consultas após gravação confirmada:", error);
     });
     return true;
-  }, [competenciaId, unidadeId, setorUnico, setorFilter, setoresOpts?.length, folha, salvarFn, qc]);
+  }, [competenciaId, unidadeId, setorUnico, setorFilter, setoresOpts?.length, folha, salvarFn, qc, retificacaoLiberada]);
 
   const autosave = useAutosaveFolha({
     enabled: canEdit,
@@ -1031,9 +1042,10 @@ export function FrequenciasContratadosPage() {
   
   const folhaAprovada = folhaStatusUnificado === "aprovada";
   const podeEnviar = useMemo(() => {
-    if (isGlobalView || !folha?.length || prazoBloqueado) return false;
+    if (isGlobalView || !folha?.length || prazoBloqueado || compFechada || folhaSomenteLeitura) return false;
     if (!(isDiretor || isMaster || perfilCodigo === "GESTOR") || !has("frequencia.enviar")) return false;
     if (consolidacaoSetorial.parcialInvalida) return false;
+    if (retificacaoLiberada) return true;
     if (consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores) {
       return consolidacaoSetorial.carregado && !consolidacaoSetorial.todosEnviados && consolidacaoSetorial.pendentes > 0;
     }
@@ -1041,7 +1053,7 @@ export function FrequenciasContratadosPage() {
     return folha.some((it: any) =>
       !it.linha || ["rascunho", "com_pendencias", "devolvida", "rejeitada"].includes(String(it.linha.status ?? "").toLowerCase())
     );
-  }, [folha, folhaStatusUnificado, isGlobalView, prazoBloqueado, consolidacaoSetorial, isDiretor, isMaster, perfilCodigo]);
+  }, [folha, folhaStatusUnificado, isGlobalView, prazoBloqueado, consolidacaoSetorial, isDiretor, isMaster, perfilCodigo, compFechada, folhaSomenteLeitura, retificacaoLiberada]);
 
   const unidadeNomeExport = isGlobalView
     ? "TODAS AS UNIDADES"
@@ -1442,6 +1454,12 @@ export function FrequenciasContratadosPage() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Contratados" />
+      {retificacaoLiberada && (
+        <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{MSG_RETIFICACAO} Os setores não devolvidos permanecem bloqueados.</span>
+        </div>
+      )}
       {prazoBloqueado && (
         <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1783,7 +1801,7 @@ export function FrequenciasContratadosPage() {
                 if (!l) return null;
                 const lot = lotacaoDe(conf);
                 return <LinhaContratadoRow key={p.id} it={it} conf={conf} l={l}
-                  ro={readonlyLinha(l)} idx={idx} lotacaoLabel={lot?.label} lotacaoFull={lot?.full}
+                  ro={readonlyLinha(l, it.profissional.setor_id)} idx={idx} lotacaoLabel={lot?.label} lotacaoFull={lot?.full}
                   openDossie={openDossie} updateCampo={updateCampo} />;
               })}
             </ErpTbody>
@@ -1882,7 +1900,7 @@ export function FrequenciasContratadosPage() {
         enviando={mEnviar.isPending}
         onConfirm={() => mEnviar.mutate()}
         profissionaisSemDias={profissionaisSemDias}
-        setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? consolidacaoSetorial.setoresEnvio : undefined}
+        setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? (retificacaoLiberada ? consolidacaoSetorial.setoresEnvio.filter(s => emRetificacao(s.status)) : consolidacaoSetorial.setoresEnvio) : undefined}
       />
     </div>
   );

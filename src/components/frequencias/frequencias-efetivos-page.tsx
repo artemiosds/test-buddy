@@ -32,7 +32,7 @@ import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import { useUnitScope } from "@/hooks/use-unit-scope";
 
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
-import { bloqueadoPorPrazo, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
+import { bloqueadoPorPrazo, emRetificacao, MSG_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
 import type { Database } from "@/integrations/supabase/types";
 import { useConferenciaProfissionais, mergeConferencia } from "@/hooks/use-conferencia";
 import {
@@ -623,11 +623,21 @@ export function FrequenciasEfetivosPage() {
   const isDiretor = perfilCodigo === "DIRETOR_UNIDADE" || isMaster;
   const isOperacional = perfilCodigo === "OPERACIONAL_ADM" || isMaster;
 
-  const prazoBloqueado = bloqueadoPorPrazo({
+  const prazoGeralBloqueado = bloqueadoPorPrazo({
     prazo: (compSel as any)?.prazo_envio,
     perfilCodigo,
     isMaster,
   });
+  const setorRetornado = (setorId?: string | null) => setorId
+    ? emRetificacao(statusSetoresRaw?.find(s => s.id === setorId)?.status)
+    : emRetificacao(folhaStatus);
+  const setoresSelecionados = setorFilter.length ? setorFilter : (setoresOpts ?? []).map(s => String(s.id));
+  const retificacaoLiberada = prazoGeralBloqueado && !isGlobalView && !compFechada &&
+    perfilCodigo === "DIRETOR_UNIDADE" && (
+      setoresSelecionados.some(id => setorRetornado(id)) ||
+      (setorFilter.length === 0 || setorFilter.length === (setoresOpts?.length ?? 0)) && emRetificacao(folhaStatus)
+    );
+  const prazoBloqueado = prazoGeralBloqueado && !retificacaoLiberada;
 
   // Folhas aprovadas/arquivadas nunca são editáveis, inclusive pelo Master.
   const canEdit =
@@ -641,6 +651,7 @@ export function FrequenciasEfetivosPage() {
   const linhaEditavel = (
     statusLinha: string | null | undefined,
     statusFolhaLinha?: string | null,
+    setorId?: string | null,
   ) => {
     const s = String(statusLinha ?? "pendente").toLowerCase();
     const statusDaFolha = String(statusFolhaLinha ?? "").toLowerCase();
@@ -651,6 +662,7 @@ export function FrequenciasEfetivosPage() {
     ) {
       return false;
     }
+    if (prazoGeralBloqueado) return retificacaoLiberada && setorRetornado(setorId) && (!statusFolhaLinha || emRetificacao(statusFolhaLinha));
     if (isMaster) return true;
     if (folhaEditavel) return true;
     return s === "rejeitada" || s === "devolvida";
@@ -702,7 +714,7 @@ export function FrequenciasEfetivosPage() {
   const bloqueadaParaEnvio = consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores && consolidacaoSetorial.carregado
     ? consolidacaoSetorial.todosEnviados
     : folhaSomenteLeitura;
-  const canEnviar = !isGlobalView && !prazoBloqueado && !bloqueadaParaEnvio && !consolidacaoSetorial.parcialInvalida && temStatusSetorialParaEnviar && has("frequencia.enviar") && (isDiretor || isGestorPerfil);
+  const canEnviar = !isGlobalView && !compFechada && !prazoBloqueado && !bloqueadaParaEnvio && !consolidacaoSetorial.parcialInvalida && temStatusSetorialParaEnviar && has("frequencia.enviar") && (isDiretor || isGestorPerfil);
 
 
   const salvarFn = useServerFn(salvarFolhaEfetivos);
@@ -727,7 +739,7 @@ export function FrequenciasEfetivosPage() {
     // persistido na folha do seu próprio setor. Com zero/um setor, preserva-se
     // exatamente o comportamento anterior.
     let processadas = 0;
-    if (setorParam && setorParam.length > 1) {
+    if (retificacaoLiberada || (setorParam && setorParam.length > 1)) {
       const setorPorProfissional = new Map(
         ((folha?.itens ?? []) as any[]).map((it) => [
           it.profissional.id as string,
@@ -798,7 +810,7 @@ export function FrequenciasEfetivosPage() {
       console.error("[autosave efetivos] Falha ao atualizar consultas após gravação confirmada:", error);
     });
     return true;
-  }, [competenciaId, unidadeId, setorUnico, setorParam, folha?.itens, salvarFn, qc]);
+  }, [competenciaId, unidadeId, setorUnico, setorParam, folha?.itens, salvarFn, qc, retificacaoLiberada]);
 
   const autosave = useAutosaveFolha({
     enabled: canEdit,
@@ -1212,6 +1224,12 @@ export function FrequenciasEfetivosPage() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Efetivos" />
+      {retificacaoLiberada && (
+        <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{MSG_RETIFICACAO} Os setores não devolvidos permanecem bloqueados.</span>
+        </div>
+      )}
       {prazoBloqueado && (
         <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1675,7 +1693,7 @@ export function FrequenciasEfetivosPage() {
                 if (!l) return null;
                 const statusLinha = ((it.linha as any)?.status_linha ?? "pendente") as string;
                 return <LinhaEfetivoRow key={p.id} it={it} conf={conf} l={l}
-                  ro={!canEdit || !linhaEditavel(statusLinha, (it.linha as any)?.frequencia_status)} isGlobalView={isGlobalView}
+                  ro={!canEdit || !linhaEditavel(statusLinha, (it.linha as any)?.frequencia_status, it.profissional.setor_id)} isGlobalView={isGlobalView}
                   openDossie={openDossie} digitarCampoNumerico={digitarCampoNumerico}
                   confirmarCampoNumerico={confirmarCampoNumerico} updateCampo={updateCampo} />;
               })}
@@ -1785,7 +1803,7 @@ export function FrequenciasEfetivosPage() {
         enviando={mEnviar.isPending}
         onConfirm={() => mEnviar.mutate()}
         profissionaisSemDias={profissionaisSemDias}
-        setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? consolidacaoSetorial.setoresEnvio : undefined}
+        setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? (retificacaoLiberada ? consolidacaoSetorial.setoresEnvio.filter(s => emRetificacao(s.status)) : consolidacaoSetorial.setoresEnvio) : undefined}
       />
     </div>
   );

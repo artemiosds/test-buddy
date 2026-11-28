@@ -76,7 +76,7 @@ export const salvarLinhasFrequencia = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_EDITAR);
-    await assertPrazoEnvioPorFrequencia(supabase, userId, data.frequencia_id);
+    await assertPrazoEnvioPorFrequencia(supabase, userId, data.frequencia_id, false);
 
     const dirty = data.linhas.filter((l) => l._dirty);
     
@@ -120,6 +120,8 @@ export const salvarLinhasFrequencia = createServerFn({ method: "POST" })
       .eq("frequencia_id", data.frequencia_id)
       .is("deleted_at", null);
     if (exErr) throw new Error(exErr.message);
+    const idsExistentes = new Set((existentes ?? []).map(r => r.id));
+    if (toUpdate.some(l => !idsExistentes.has(l.id!))) throw new Error("Linha não pertence à frequência informada.");
     const kept = new Set(data.ids_manter);
     const toDelete = (existentes ?? []).map((r) => r.id).filter((eid) => !kept.has(eid));
 
@@ -214,7 +216,7 @@ export const alterarStatusFrequencia = createServerFn({ method: "POST" })
     const perm = PERM_STATUS[data.status];
     if (perm) await ensurePermission(supabase, userId, perm);
     if (data.status === "enviada" || data.status === "rascunho") {
-      await assertPrazoEnvioPorFrequencia(supabase, userId, data.frequencia_id);
+      await assertPrazoEnvioPorFrequencia(supabase, userId, data.frequencia_id, data.status === "enviada");
     }
 
     // Recupera perfil para auditoria rica (usando 'nome' e 'codigo' como substituto de role)

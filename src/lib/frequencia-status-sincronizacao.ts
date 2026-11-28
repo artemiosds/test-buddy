@@ -15,6 +15,7 @@ export function statusSincronizadoContratados(
   if (statusAtual === "em_analise") {
     return evento === "FOLHA_APROVADA" && todasAprovadas ? "aprovada" : "em_analise";
   }
+  if (["devolvida", "com_pendencias", "rejeitada"].includes(statusAtual) && evento !== "FOLHA_APROVADA" && evento !== "FOLHA_ENVIADA") return statusAtual;
   if (todasAprovadas) return "aprovada";
   if (estadosLinhas.some(s => ["rascunho", "devolvida", "rejeitada", "com_pendencias"].includes(s)))
     return "rascunho";
