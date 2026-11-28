@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
 import { normalizarParaSoma } from "@/components/erp-grid";
 import { statusSincronizadoContratados } from "./frequencia-status-sincronizacao";
+import { emRetificacao } from "./prazo-envio";
 
 /**
  * Orquestrador de Sincronização de Frequências
@@ -61,6 +62,7 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
 
     // 2. Coleta dados da fonte oficial baseado no tipo
     let statusOficial: string = "rascunho";
+    let statusLido: string | undefined;
     let totalProfissionais = 0;
     let totalDias = 0;
     let totalFaltas = 0;
@@ -86,6 +88,7 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
       if (fbErr) throw fbErr;
       if (freqBase) {
         statusOficial = freqBase.status;
+        statusLido = freqBase.status;
         dataEnvio = freqBase.data_envio;
         enviadaPor = freqBase.enviada_por;
         dataAprovacao = freqBase.data_aprovacao;
@@ -191,9 +194,10 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
       // envio/aprovação). Só é promovido a "aprovada" quando todas as linhas
       // já foram aprovadas — nunca rebaixado, para não desfazer um envio.
       statusOficial = freqBase.status;
+      statusLido = freqBase.status;
       if (linhas && linhas.length > 0) {
         const statuses = linhas.map((l) => (l as any).status_linha || "pendente");
-        if (statuses.every((s) => s === "aprovada")) statusOficial = "aprovada";
+        if (statuses.every((s) => s === "aprovada") && (!emRetificacao(statusOficial) || evento === "FOLHA_APROVADA")) statusOficial = "aprovada";
       }
 
       totalProfissionais = linhas?.length ?? 0;
@@ -239,10 +243,15 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
     if (buscaErr) throw buscaErr;
 
     if (existente?.id) {
-      const { error: updErr } = await supabaseAdmin
+      const atualizacao = supabaseAdmin
         .from("frequencias")
         .update(metadados as never)
         .eq("id", existente.id);
+      // Autosave iniciado antes do reenvio não pode ressuscitar o status devolvido.
+      if (statusLido && emRetificacao(statusLido) && (evento === "FOLHA_SALVA" || evento === "LINHA_ALTERADA")) {
+        atualizacao.eq("status", statusLido as any);
+      }
+      const { error: updErr } = await atualizacao;
       if (updErr) throw updErr;
     } else {
       const { error: insErr } = await supabaseAdmin

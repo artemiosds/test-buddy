@@ -463,6 +463,7 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       const folhaBloqueada = (folhas ?? []).some((folha: any) =>
         ["aprovada", "aprovadas", "arquivada"].includes(String(folha.status ?? "").toLowerCase()),
       );
+      if (retificando && !(folhas ?? []).some(f => f.id === folhaRetificacao?.id && emRetificacao(f.status))) throw new Error(MSG_PRAZO_ENCERRADO);
       if (folhaBloqueada) {
         throw new Error("Folha aprovada ou arquivada — frequência de contratados em modo somente leitura.");
       }
@@ -587,6 +588,12 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       allRows.push(payload);
     }
 
+    if (retificando) {
+      const { data: folhaAtual, error: folhaAtualErr } = await supabase.from("frequencias")
+        .select("status").eq("id", folhaRetificacao!.id).is("deleted_at", null).maybeSingle();
+      if (folhaAtualErr) throw new Error(folhaAtualErr.message);
+      if (!emRetificacao(folhaAtual?.status)) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
     if (allRows.length) {
       // Upsert atômico de todas as linhas (novas e existentes)
       const { error } = await (supabase.from("frequencias_contratados") as any)
@@ -681,7 +688,8 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
     }
 
     if (retificando) {
-      const idsPermitidos = new Set(devolvidas.map(f => f.id));
+      const setoresAtivos = new Set(setores.map(s => String(s.id)));
+      const idsPermitidos = new Set(devolvidas.filter(f => !f.setor_id || setoresAtivos.has(String(f.setor_id))).map(f => f.id));
       folhasCandidatas = folhasCandidatas.filter(f => idsPermitidos.has(f.id) && emRetificacao(f.status));
       if (!folhasCandidatas.length) throw new Error(MSG_PRAZO_ENCERRADO);
     }
@@ -763,15 +771,27 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
     if (persistidasErr) throw new Error(persistidasErr.message);
     const profissionaisEnviados = new Set((linhasPersistidas ?? []).map((l: any) => String(l.profissional_id)));
 
-    await orquestrarSincronizacao({
-      data: {
-        evento: "FOLHA_ENVIADA",
-        tipo: "contratados",
-        competencia_id: data.competencia_id,
-        unidade_id: data.unidade_id,
-        setor_id: setorSolicitado ?? undefined,
-      },
-    });
+    if (retificando) {
+      for (const folha of folhasRealmenteEnviadas) {
+        await orquestrarSincronizacao({ data: {
+          evento: "FOLHA_ENVIADA",
+          tipo: "contratados",
+          competencia_id: data.competencia_id,
+          unidade_id: data.unidade_id,
+          setor_id: folha.setor_id ?? undefined,
+        } });
+      }
+    } else {
+      await orquestrarSincronizacao({
+        data: {
+          evento: "FOLHA_ENVIADA",
+          tipo: "contratados",
+          competencia_id: data.competencia_id,
+          unidade_id: data.unidade_id,
+          setor_id: setorSolicitado ?? undefined,
+        },
+      });
+    }
 
     const historicos = folhasRealmenteEnviadas.map((folha: any) => ({
       frequencia_id: folha.id,
@@ -804,7 +824,7 @@ export const enviarFolhaContratados = createServerFn({ method: "POST" })
       .select("id");
     if (reafirmarErr) throw new Error(reafirmarErr.message);
 
-    await sincronizarCabecalhoGeralSeSetoresConcluidos(
+    if (!retificando) await sincronizarCabecalhoGeralSeSetoresConcluidos(
       supabase, cuId, data.unidade_id, "contratados", userId,
       perfil?.nome || "Usuário HSM", perfil?.codigo || "Indefinido",
     );

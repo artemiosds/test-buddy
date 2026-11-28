@@ -91,3 +91,10 @@ jobs:
           src/lib/piso-conferencia-ministerio.test.ts
       - name: Compilar aplicação
         run: npm run build
+
+      - name: Suíte completa Vitest
+        if: always()
+        run: npx --no-install vitest run
+      - name: Verificar TypeScript sem emitir arquivos
+        if: always()
+        run: npx --no-install tsc --noEmit

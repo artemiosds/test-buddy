@@ -735,9 +735,9 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
         frequencia_id: (ex as any)?.frequencia_id ?? frequencia_id,
 
         profissional_id: l.profissional_id,
-        status_linha: l.status_linha || (ex ? ex.status_linha : "pendente") || "pendente",
-        aprovada_em: (l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
-        aprovada_por: (l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
+        status_linha: retificando ? (ex?.status_linha ?? "pendente") : (l.status_linha || (ex ? ex.status_linha : "pendente") || "pendente"),
+        aprovada_em: (!retificando && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
+        aprovada_por: (!retificando && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
         updated_by: userId,
       };
 
@@ -767,6 +767,12 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       allRows.push(payload);
     }
 
+    if (retificando) {
+      const { data: folhaAtual, error: folhaAtualErr } = await supabase.from("frequencias")
+        .select("status").eq("id", folhaRetificacao!.id).is("deleted_at", null).maybeSingle();
+      if (folhaAtualErr) throw new Error(folhaAtualErr.message);
+      if (!emRetificacao(folhaAtual?.status)) throw new Error(MSG_PRAZO_ENCERRADO);
+    }
     if (allRows.length) {
       const { error } = await supabase
         .from("frequencia_profissional")
@@ -855,7 +861,8 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
     }
 
     if (retificando) {
-      const idsPermitidos = new Set(devolvidas.map(f => f.id));
+      const setoresAtivos = new Set(setores.map(s => String(s.id)));
+      const idsPermitidos = new Set(devolvidas.filter(f => !f.setor_id || setoresAtivos.has(String(f.setor_id))).map(f => f.id));
       folhasAlvo = folhasAlvo.filter(f => idsPermitidos.has(f.id) && emRetificacao(f.status));
       if (!folhasAlvo.length) throw new Error(MSG_PRAZO_ENCERRADO);
     }
@@ -949,15 +956,27 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
     if (reErr) throw new Error(reErr.message);
 
     // Sincronização centralizada após envio
-    await orquestrarSincronizacao({
-      data: {
-        evento: "FOLHA_ENVIADA",
-        tipo: "efetivos",
-        competencia_id: data.competencia_id,
-        unidade_id: data.unidade_id,
-        setor_id: normalizarSetorId(data.setor_id) ?? undefined,
+    if (retificando) {
+      for (const folha of folhasRealmenteEnviadas) {
+        await orquestrarSincronizacao({ data: {
+          evento: "FOLHA_ENVIADA",
+          tipo: "efetivos",
+          competencia_id: data.competencia_id,
+          unidade_id: data.unidade_id,
+          setor_id: folha.setor_id ?? undefined,
+        } });
       }
-    });
+    } else {
+      await orquestrarSincronizacao({
+        data: {
+          evento: "FOLHA_ENVIADA",
+          tipo: "efetivos",
+          competencia_id: data.competencia_id,
+          unidade_id: data.unidade_id,
+          setor_id: normalizarSetorId(data.setor_id) ?? undefined,
+        }
+      });
+    }
 
     // Registra histórico em cada folha física, preservando a trilha original.
     // A tabela frequencia_historico não possui coluna "detalhes"; as informações
@@ -981,7 +1000,7 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
       if (histErr) throw new Error(histErr.message);
     }
 
-    await sincronizarCabecalhoGeralSeSetoresConcluidos(
+    if (!retificando) await sincronizarCabecalhoGeralSeSetoresConcluidos(
       supabase, competencia_unidade_id, data.unidade_id, "efetivos", userId,
       perfil?.nome || "Usuário HSM", perfil?.codigo || "Indefinido",
     );

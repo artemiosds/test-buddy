@@ -714,7 +714,7 @@ export function FrequenciasEfetivosPage() {
   const bloqueadaParaEnvio = consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores && consolidacaoSetorial.carregado
     ? consolidacaoSetorial.todosEnviados
     : folhaSomenteLeitura;
-  const canEnviar = !isGlobalView && !compFechada && !prazoBloqueado && !bloqueadaParaEnvio && !consolidacaoSetorial.parcialInvalida && temStatusSetorialParaEnviar && has("frequencia.enviar") && (isDiretor || isGestorPerfil);
+  const canEnviar = !isGlobalView && !compFechada && !prazoBloqueado && (!bloqueadaParaEnvio || (retificacaoLiberada && !folhaSomenteLeitura)) && !consolidacaoSetorial.parcialInvalida && (retificacaoLiberada || temStatusSetorialParaEnviar) && has("frequencia.enviar") && (isDiretor || isGestorPerfil);
 
 
   const salvarFn = useServerFn(salvarFolhaEfetivos);
