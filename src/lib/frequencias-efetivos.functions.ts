@@ -322,6 +322,14 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
     const profissionaisComLinhaExistente = [
       ...new Set((linhasHistoricas ?? []).map((l: any) => l.profissional_id as string)),
     ];
+    // Uma exclusão administrativa explícita vale somente para a competência da folha.
+    const { data: exclusoes, error: exclusoesErr } = await supabase
+      .from("frequencia_profissional").select("profissional_id")
+      .in("frequencia_id", folhaIdsParaBusca)
+      .not("deleted_at", "is", null)
+      .contains("detalhes", { exclusao_administrativa_competencia: true });
+    if (exclusoesErr) throw new Error(exclusoesErr.message);
+    const excluidos = new Set((exclusoes ?? []).map(l => l.profissional_id));
 
     const { data: folhasComStatus, error: statusFolhasErr } = await supabase
       .from("frequencias")
@@ -382,7 +390,7 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
     for (const p of [...(profissionaisAtuais ?? []), ...profissionaisHistoricos]) {
       porIdProfissional.set(p.id, p);
     }
-    const profs = [...porIdProfissional.values()].sort((a, b) =>
+    const profs = [...porIdProfissional.values()].filter(p => !excluidos.has(p.id)).sort((a, b) =>
       String(a.nome_completo ?? "").localeCompare(String(b.nome_completo ?? ""), "pt-BR"),
     );
 
@@ -520,7 +528,17 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
       for (const f of fr ?? []) origemPorFolha.set(f.id, { unidade_id: unidadePorCu.get(f.competencia_unidade_id) ?? null, setor_id: f.setor_id ?? null });
     }
 
-    const profIds = new Set(profsFinais.map((p: any) => p.id as string));
+    const excluidos = new Set<string>();
+    for (let i = 0; i < folhaIds.length; i += 40) {
+      const { data: exclusoes, error: exclusoesErr } = await supabase
+        .from("frequencia_profissional").select("profissional_id")
+        .in("frequencia_id", folhaIds.slice(i, i + 40))
+        .not("deleted_at", "is", null)
+        .contains("detalhes", { exclusao_administrativa_competencia: true });
+      if (exclusoesErr) throw new Error(exclusoesErr.message);
+      for (const l of exclusoes ?? []) excluidos.add(l.profissional_id);
+    }
+    const profIds = new Set(profsFinais.filter(p => !excluidos.has(p.id)).map((p: any) => p.id as string));
     let linhas: any[] = [];
     if (profIds.size && folhaIds.length) {
       // Consulta em lotes: listas grandes de IDs estouram o tamanho da URL (400 Bad Request).
@@ -545,7 +563,7 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
     return {
       frequencia_id: "" as string,
       frequencia_status: "" as string,
-      itens: profsFinais.map((p: any) => ({
+      itens: profsFinais.filter(p => !excluidos.has(p.id)).map((p: any) => ({
         profissional: {
           id: p.id,
           matricula: p.matricula,
