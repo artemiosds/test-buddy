@@ -1481,6 +1481,16 @@ export function FrequenciasContratadosPage() {
     );
   }
 
+  const itemDossie = dossieProf ? folha?.find(it => it.profissional.id === dossieProf.id) : undefined;
+  const statusDossie = itemDossie?.linha?.status;
+  const setorDossie = itemDossie?.profissional.setor_id;
+  const statusSetorDossie = setorDossie ? statusSetoresRaw?.find(s => s.id === setorDossie)?.status : undefined;
+  const edicaoAdministrativaDossie = masterEdicaoAprovada && (
+    statusAprovado(folhaStatusUnificado) || statusAprovado(statusDossie) || statusAprovado(statusSetorDossie)
+  );
+  const podeEditarFluxoDossie = canEdit && !folhaSomenteLeitura && !edicaoAdministrativaDossie;
+  const podeEditarDadosDossie = !!itemDossie && canEdit && !readonlyLinha(dossieProf ? linhas[dossieProf.id] : undefined, setorDossie);
+
   return (
     <div className="p-4 md:p-6 space-y-4">
       <BannerRecuperacaoContingencia {...contingencia} />
@@ -1875,8 +1885,9 @@ export function FrequenciasContratadosPage() {
         linha={dossieProf ? linhas[dossieProf.id] : undefined}
         open={dossieOpen}
         onOpenChange={setDossieOpen}
-        canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
-        canEditSituacao={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
+        canEdit={podeEditarDadosDossie}
+        canEditStatus={podeEditarFluxoDossie}
+        canEditSituacao={podeEditarFluxoDossie}
         onSituacaoSalva={(sit, ini, fim) => {
           setDossieProf((p) => (p ? ({ ...p, status: sit, situacao_funcional: sit, situacao_data_inicio: ini, situacao_data_fim: fim } as any) : p));
           qc.invalidateQueries({ queryKey: ["conferencia-profissionais"] });
@@ -1885,7 +1896,7 @@ export function FrequenciasContratadosPage() {
         }}
         statusValue={dossieProf ? linhas[dossieProf.id]?.status : undefined}
         onStatusChange={(v) => {
-          if (!dossieProf) return;
+          if (!dossieProf || !podeEditarFluxoDossie || !podeEditarDadosDossie) return;
           updateCampo(dossieProf.id, "status" as keyof LinhaState, v);
         }}
         campos={[
@@ -1900,10 +1911,11 @@ export function FrequenciasContratadosPage() {
           { key: "incentivo", label: "Incentivo" },
         ]}
         onChangeCampo={(campo, valor) => {
-          if (!dossieProf) return;
+          if (!dossieProf || !podeEditarDadosDossie) return;
           updateCampo(dossieProf.id, campo as keyof LinhaState, valor);
         }}
         onSave={async () => {
+          if (!podeEditarDadosDossie) return;
           await mSalvar.mutateAsync();
           setDossieOpen(false);
         }}
@@ -1918,7 +1930,7 @@ export function FrequenciasContratadosPage() {
                 : null
             }
             unidadeId={unidadeId}
-            canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
+            canEdit={podeEditarFluxoDossie}
             competenciaId={competenciaId}
             profissionalId={dossieProf?.id ?? null}
             folha="contratados"

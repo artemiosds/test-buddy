@@ -1241,6 +1241,16 @@ export function FrequenciasEfetivosPage() {
     );
   }
 
+  const itemDossie = dossieProf ? folha?.itens?.find(it => it.profissional.id === dossieProf.id) : undefined;
+  const statusDossie = itemDossie?.linha?.status_linha;
+  const setorDossie = itemDossie?.profissional.setor_id;
+  const statusSetorDossie = setorDossie ? statusSetoresRaw?.find(s => s.id === setorDossie)?.status : undefined;
+  const edicaoAdministrativaDossie = masterEdicaoAprovada && (
+    statusAprovado(folhaStatus) || statusAprovado(statusDossie) || statusAprovado(statusSetorDossie) || statusAprovado((itemDossie?.linha as any)?.frequencia_status)
+  );
+  const podeEditarFluxoDossie = canEdit && !folhaSomenteLeitura && !edicaoAdministrativaDossie;
+  const podeEditarDadosDossie = !!itemDossie && canEdit && linhaEditavel(statusDossie, (itemDossie.linha as any)?.frequencia_status, setorDossie, !!itemDossie.linha);
+
   return (
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Efetivos" />
@@ -1763,8 +1773,9 @@ export function FrequenciasEfetivosPage() {
         linha={dossieProf ? linhas[dossieProf.id] : undefined}
         open={dossieOpen}
         onOpenChange={setDossieOpen}
-        canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
-        canEditSituacao={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
+        canEdit={podeEditarDadosDossie}
+        canEditStatus={podeEditarFluxoDossie}
+        canEditSituacao={podeEditarFluxoDossie}
         onSituacaoSalva={(sit, ini, fim) => {
           setDossieProf((p) => (p ? ({ ...p, status: sit, situacao_funcional: sit, situacao_data_inicio: ini, situacao_data_fim: fim } as any) : p));
           qc.invalidateQueries({ queryKey: ["conferencia-profissionais"] });
@@ -1773,7 +1784,7 @@ export function FrequenciasEfetivosPage() {
         }}
         statusValue={dossieProf ? linhas[dossieProf.id]?.status_linha : undefined}
         onStatusChange={(v) => {
-          if (dossieProf) {
+          if (dossieProf && podeEditarFluxoDossie && podeEditarDadosDossie) {
             updateCampo(dossieProf.id, "status_linha", v as StatusFreq);
           }
         }}
@@ -1792,10 +1803,11 @@ export function FrequenciasEfetivosPage() {
           })),
         ]}
         onChangeCampo={(campo, valor) => {
-          if (!dossieProf) return;
+          if (!dossieProf || !podeEditarDadosDossie) return;
           updateCampo(dossieProf.id, campo as keyof LinhaState, valor);
         }}
         onSave={async () => {
+          if (!podeEditarDadosDossie) return;
           await mSalvar.mutateAsync();
           setDossieOpen(false);
         }}
@@ -1810,7 +1822,7 @@ export function FrequenciasEfetivosPage() {
                 : null
             }
             unidadeId={unidadeId}
-            canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
+            canEdit={podeEditarFluxoDossie}
             competenciaId={competenciaId}
             profissionalId={dossieProf?.id ?? null}
             folha="efetivos"

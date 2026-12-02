@@ -588,6 +588,7 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
   onOpenChange,
   campos,
   canEdit = true,
+  canEditStatus = canEdit,
   statusValue,
   onStatusChange,
   onChangeCampo,
@@ -605,6 +606,8 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
   onOpenChange: (v: boolean) => void;
   campos: EdicaoCampo[];
   canEdit?: boolean;
+  /** Permite bloquear mudanças de status sem bloquear os dados da folha. */
+  canEditStatus?: boolean;
   statusValue?: string;
   onStatusChange?: (v: string) => void;
   onChangeCampo: (campo: string, valor: number | string) => void;
@@ -689,8 +692,8 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
               </div>
               <select
                 value={statusValue ?? "rascunho"}
-                disabled={!canEdit}
-                onChange={(e) => onStatusChange(e.target.value)}
+                disabled={!canEdit || !canEditStatus}
+                onChange={(e) => { if (canEdit && canEditStatus) onStatusChange(e.target.value); }}
                 style={{
                   color: "#0F172A",
                   fontWeight: 600,
@@ -703,6 +706,9 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
                   maxWidth: 320,
                 }}
               >
+                {statusValue && !["rascunho", "enviada", "aprovada", "rejeitada", "com_pendencias"].includes(statusValue) && (
+                  <option value={statusValue}>{statusValue === "pendente" ? "Pendente" : statusValue}</option>
+                )}
                 <option value="rascunho">Rascunho</option>
                 <option value="enviada">Enviada</option>
                 <option value="aprovada">Aprovada</option>
