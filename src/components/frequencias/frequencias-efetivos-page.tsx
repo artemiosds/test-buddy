@@ -35,6 +35,7 @@ import { useUnitScope } from "@/hooks/use-unit-scope";
 
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
 import { bloqueadoPorPrazo, emRetificacao, MSG_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
+import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "@/lib/edicao-folha-aprovada";
 import type { Database } from "@/integrations/supabase/types";
 import { useConferenciaProfissionais, mergeConferencia } from "@/hooks/use-conferencia";
 import {
@@ -621,6 +622,7 @@ export function FrequenciasEfetivosPage() {
   // Mapeamento de perfis para controle de botões na interface (EFETIVOS).
   const isMaster = !!me?.is_master;
   const perfilCodigo = me?.perfil_codigo || "";
+  const masterEdicaoAprovada = masterPodeEditarAprovada(isMaster, perfilCodigo);
   const isGestorPerfil = perfilCodigo === "GESTOR" || isMaster;
   const isDiretor = perfilCodigo === "DIRETOR_UNIDADE" || isMaster;
   const isOperacional = perfilCodigo === "OPERACIONAL_ADM" || isMaster;
@@ -641,12 +643,12 @@ export function FrequenciasEfetivosPage() {
     );
   const prazoBloqueado = prazoGeralBloqueado && !retificacaoLiberada;
 
-  // Folhas aprovadas/arquivadas nunca são editáveis, inclusive pelo Master.
+  // Exceção Master só para lançamentos existentes em folha aprovada; o envio continua bloqueado.
   const canEdit =
     !isGlobalView &&
     !prazoBloqueado &&
     !compFechada &&
-    !folhaSomenteLeitura &&
+    (!folhaSomenteLeitura || (masterEdicaoAprovada && statusAprovado(folhaStatus))) &&
     has("frequencia.editar") &&
     (isDiretor || isOperacional || isGestorPerfil);
 
@@ -654,15 +656,13 @@ export function FrequenciasEfetivosPage() {
     statusLinha: string | null | undefined,
     statusFolhaLinha?: string | null,
     setorId?: string | null,
+    temRegistro = false,
   ) => {
     const s = String(statusLinha ?? "pendente").toLowerCase();
     const statusDaFolha = String(statusFolhaLinha ?? "").toLowerCase();
-    if (
-      folhaSomenteLeitura ||
-      ["aprovada", "aprovadas", "arquivada"].includes(statusDaFolha) ||
-      ["aprovada", "aprovadas", "arquivada"].includes(s)
-    ) {
-      return false;
+    const statusSetor = setorId ? statusSetoresRaw?.find(item => item.id === setorId)?.status : undefined;
+    if (folhaSomenteLeitura || [statusDaFolha, s].some(v => statusAprovado(v) || statusArquivado(v))) {
+      return linhaAprovadaEditavel(masterEdicaoAprovada, temRegistro, s, statusDaFolha || statusSetor || folhaStatus, folhaStatus, statusSetor);
     }
     if (prazoGeralBloqueado) return retificacaoLiberada && setorRetornado(setorId) && (!statusFolhaLinha || emRetificacao(statusFolhaLinha));
     if (isMaster) return true;
@@ -835,7 +835,7 @@ export function FrequenciasEfetivosPage() {
     linhas,
     editavel: (id) => {
       const item = folha?.itens.find(it => it.profissional.id === id);
-      return !!item && canEdit && linhaEditavel(linhas[id]?.status_linha, (item.linha as any)?.frequencia_status, item.profissional.setor_id);
+      return !!item && canEdit && linhaEditavel(linhas[id]?.status_linha, (item.linha as any)?.frequencia_status, item.profissional.setor_id, !!item.linha);
     },
     aplicar: (next) => {
       linhasRef.current = next;
@@ -1245,6 +1245,11 @@ export function FrequenciasEfetivosPage() {
     <div className="p-4 md:p-6 space-y-4">
       <FolhaBreadcrumb current="Folha Pagamento — Efetivos" />
       <BannerRecuperacaoContingencia {...contingencia} />
+      {canEdit && masterEdicaoAprovada && (statusAprovado(folhaStatus) || statusSetoresRaw?.some(s => statusAprovado(s.status))) && (
+        <div role="status" className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
+          <strong>Edição administrativa — folha aprovada.</strong> Os lançamentos existentes na folha aprovada podem ser corrigidos na grade sem reabrir a folha; a aprovação original é preservada.
+        </div>
+      )}
       {retificacaoLiberada && (
         <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1714,7 +1719,7 @@ export function FrequenciasEfetivosPage() {
                 if (!l) return null;
                 const statusLinha = ((it.linha as any)?.status_linha ?? "pendente") as string;
                 return <LinhaEfetivoRow key={p.id} it={it} conf={conf} l={l}
-                  ro={!canEdit || !linhaEditavel(statusLinha, (it.linha as any)?.frequencia_status, it.profissional.setor_id)} isGlobalView={isGlobalView}
+                  ro={!canEdit || !linhaEditavel(statusLinha, (it.linha as any)?.frequencia_status, it.profissional.setor_id, !!it.linha)} isGlobalView={isGlobalView}
                   openDossie={openDossie} digitarCampoNumerico={digitarCampoNumerico}
                   confirmarCampoNumerico={confirmarCampoNumerico} updateCampo={updateCampo} />;
               })}
@@ -1758,8 +1763,8 @@ export function FrequenciasEfetivosPage() {
         linha={dossieProf ? linhas[dossieProf.id] : undefined}
         open={dossieOpen}
         onOpenChange={setDossieOpen}
-        canEdit={canEdit}
-        canEditSituacao={canEdit}
+        canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
+        canEditSituacao={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
         onSituacaoSalva={(sit, ini, fim) => {
           setDossieProf((p) => (p ? ({ ...p, status: sit, situacao_funcional: sit, situacao_data_inicio: ini, situacao_data_fim: fim } as any) : p));
           qc.invalidateQueries({ queryKey: ["conferencia-profissionais"] });
@@ -1805,7 +1810,7 @@ export function FrequenciasEfetivosPage() {
                 : null
             }
             unidadeId={unidadeId}
-            canEdit={canEdit}
+            canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status_linha : undefined))}
             competenciaId={competenciaId}
             profissionalId={dossieProf?.id ?? null}
             folha="efetivos"

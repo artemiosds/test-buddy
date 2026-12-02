@@ -20,6 +20,10 @@ describe("proteção da reabertura de Contratados", () => {
     expect(statusSincronizadoContratados("em_analise", [], "FOLHA_SALVA")).toBe("em_analise");
     expect(statusSincronizadoContratados("rascunho", [], "FOLHA_SALVA")).toBe("rascunho");
   });
+  it("preserva a aprovação no salvamento administrativo", () => {
+    expect(statusSincronizadoContratados("aprovada", ["aprovada", "rascunho"], "FOLHA_SALVA")).toBe("aprovada");
+    expect(statusSincronizadoContratados("arquivada", ["aprovada"], "FOLHA_SALVA")).toBe("arquivada");
+  });
   it("mantém o comportamento das folhas normais", () => {
     expect(statusSincronizadoContratados("rascunho", ["enviada", "rascunho"], "FOLHA_SALVA"))
       .toBe("rascunho");

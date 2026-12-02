@@ -10,6 +10,8 @@ export function statusSincronizadoContratados(
   evento: string,
 ): string {
   if (!estadosLinhas.length) return statusAtual;
+  // Salvar dados administrativos não é uma transição do fluxo de aprovação.
+  if (evento === "FOLHA_SALVA" && ["aprovada", "aprovadas", "arquivada"].includes(statusAtual)) return statusAtual;
   const todasAprovadas = estadosLinhas.every(s => s === "aprovada");
 
   if (statusAtual === "em_analise") {

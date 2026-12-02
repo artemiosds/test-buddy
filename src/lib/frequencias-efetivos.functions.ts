@@ -7,6 +7,7 @@ import { orquestrarSincronizacao } from "./frequencia-sincronizacao.functions";
 import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
 import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "./prazo-envio";
 import { assertAcessoGlobal } from "./acesso-global.server";
+import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "./edicao-folha-aprovada";
 
 const VAL = z.union([z.number(), z.string()]).default(0);
 
@@ -603,10 +604,6 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       data.setor_id
     );
 
-    if (["aprovada", "aprovadas", "arquivada"].includes(String(frequencia_status ?? "").toLowerCase())) {
-      throw new Error("Folha aprovada ou arquivada — frequência em modo somente leitura.");
-    }
-
     const isMaster = context.claims?.is_master === true;
     const { data: isMasterRPC } = await supabase.rpc("is_master", { _user_id: userId });
     
@@ -620,6 +617,13 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
     const isGestor = role === "GESTOR" || role === "MASTER" || role === "ADMINISTRADOR_MASTER";
     
     const isMasterFinal = isMaster || isMasterRPC === true || isGestor;
+    const masterEdicaoAprovada = masterPodeEditarAprovada(isMasterRPC === true, role);
+
+    if (statusArquivado(frequencia_status) || (statusAprovado(frequencia_status) && !masterEdicaoAprovada)) {
+      throw new Error("Folha aprovada ou arquivada — frequência em modo somente leitura.");
+    }
+
+
 
     const folhaAberta =
       frequencia_status === "rascunho" ||
@@ -688,11 +692,10 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       const statusFolhaExistente = ex
         ? statusFolhaExistentePorId.get(String((ex as any).frequencia_id)) ?? ""
         : "";
-      if (ex && ["aprovada", "aprovadas", "arquivada"].includes(statusFolhaExistente)) {
-        throw new Error("Folha aprovada ou arquivada — frequência em modo somente leitura.");
-      }
-      if (ex && ["aprovada", "aprovadas", "arquivada"].includes(String(statusLinha).toLowerCase())) {
-        throw new Error("Não é possível alterar uma linha aprovada ou arquivada.");
+      const edicaoAprovada = statusAprovado(frequencia_status) || statusAprovado(statusFolhaExistente) || statusAprovado(statusLinha);
+      if ([frequencia_status, statusFolhaExistente, statusLinha].some(statusArquivado) ||
+          (edicaoAprovada && (!ex || !linhaAprovadaEditavel(masterEdicaoAprovada, !!ex, statusLinha, statusFolhaExistente || frequencia_status, frequencia_status)))) {
+        throw new Error("Folha ou linha aprovada/arquivada — somente o Master pode corrigir lançamentos já aprovados.");
       }
       // Folha já enviada/em análise/aprovada: a unidade só corrige o
       // profissional cuja linha foi rejeitada ou devolvida.
@@ -735,9 +738,9 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
         frequencia_id: (ex as any)?.frequencia_id ?? frequencia_id,
 
         profissional_id: l.profissional_id,
-        status_linha: retificando ? (ex?.status_linha ?? "pendente") : (l.status_linha || (ex ? ex.status_linha : "pendente") || "pendente"),
-        aprovada_em: (!retificando && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
-        aprovada_por: (!retificando && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
+        status_linha: (retificando || edicaoAprovada) ? (ex?.status_linha ?? "pendente") : (l.status_linha || (ex ? ex.status_linha : "pendente") || "pendente"),
+        aprovada_em: (!retificando && !edicaoAprovada && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
+        aprovada_por: (!retificando && !edicaoAprovada && l.status_linha === "aprovada" && ex?.status_linha !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
         updated_by: userId,
       };
 

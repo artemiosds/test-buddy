@@ -52,6 +52,7 @@ import { useUnitScope } from "@/hooks/use-unit-scope";
 
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
 import { bloqueadoPorPrazo, emRetificacao, MSG_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "@/lib/prazo-envio";
+import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "@/lib/edicao-folha-aprovada";
 import type { Database } from "@/integrations/supabase/types";
 import type { ItemContratado } from "@/lib/excel-folha-contratados";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -130,6 +131,7 @@ type LinhaState = {
   incentivo: number | string;
   observacoes: string;
   _dirty?: boolean;
+  _persistida?: boolean;
 };
 
 /** Converte uma linha da grade no payload aceito pelo servidor. */
@@ -452,7 +454,7 @@ export function FrequenciasContratadosPage() {
 
       const setores = setoresOpts ?? [];
       if (!setores.length) return [];
-      if (!cu?.id) return setores.map((s: any) => ({ id: String(s.id), nome: s.nome, status: "rascunho" }));
+      if (!cu?.id) return setores.map((s: any) => ({ id: String(s.id), nome: s.nome, status: "rascunho", temFolha: false }));
 
       const { data: folhasSetoriais, error: folhasErr } = await supabase
         .from("frequencias")
@@ -470,6 +472,7 @@ export function FrequenciasContratadosPage() {
         id: String(s.id),
         nome: String(s.nome ?? "Setor sem nome"),
         status: statusPorSetor.get(String(s.id)) ?? "rascunho",
+        temFolha: statusPorSetor.has(String(s.id)),
       }));
     },
   });
@@ -718,6 +721,7 @@ export function FrequenciasContratadosPage() {
         next[item.profissional.id] = {
           profissional_id: item.profissional.id,
           status: (l?.status as StatusFreq) ?? "rascunho",
+          _persistida: !!l,
           dias_trabalhados: String(l?.dias_trabalhados ?? "0"),
           dias_falta: String(l?.dias_falta ?? "0"),
           atestado: String(l?.atestado ?? "0"),
@@ -777,6 +781,7 @@ export function FrequenciasContratadosPage() {
 
   const isMaster = !!me?.is_master;
   const perfilCodigo = me?.perfil_codigo || "";
+  const masterEdicaoAprovada = masterPodeEditarAprovada(isMaster, perfilCodigo);
   const isDiretor = perfilCodigo === "DIRETOR_UNIDADE" || isMaster;
   const prazoGeralBloqueado = bloqueadoPorPrazo({
     prazo: (compSel as any)?.prazo_envio,
@@ -793,7 +798,7 @@ export function FrequenciasContratadosPage() {
       (setorFilter.length === 0 || setorFilter.length === (setoresOpts?.length ?? 0)) && emRetificacao(summary?.status)
     );
   const prazoBloqueado = prazoGeralBloqueado && !retificacaoLiberada;
-  // Visão consolidada e folhas aprovadas/arquivadas são sempre somente leitura.
+  // A exceção Master não modifica o bloqueio de envio nem o de visão consolidada.
   const folhaSomenteLeitura = ["aprovada", "aprovadas", "arquivada"].includes(
     String(folhaStatusUnificado ?? "").toLowerCase(),
   );
@@ -801,13 +806,17 @@ export function FrequenciasContratadosPage() {
     !isGlobalView &&
     !prazoBloqueado &&
     !compFechada &&
-    !folhaSomenteLeitura &&
+    (!folhaSomenteLeitura || (masterEdicaoAprovada && statusAprovado(folhaStatusUnificado))) &&
     has("frequencia.editar");
 
   function readonlyLinha(l: LinhaState | undefined, setorId?: string | null) {
     if (!l || !canEdit) return true;
     const statusLinha = String(l.status ?? "").toLowerCase();
-    if (["aprovada", "aprovadas", "arquivada"].includes(statusLinha)) return true;
+    const setor = setorId ? statusSetoresRaw?.find(item => item.id === setorId) : undefined;
+    const statusSetor = setor?.temFolha ? setor.status : undefined;
+    if (folhaSomenteLeitura || statusAprovado(statusLinha) || statusArquivado(statusLinha) || (masterEdicaoAprovada && (statusAprovado(statusSetor) || statusArquivado(statusSetor)))) {
+      return !linhaAprovadaEditavel(masterEdicaoAprovada, !!l._persistida, statusLinha, statusSetor ?? folhaStatusUnificado, folhaStatusUnificado);
+    }
     if (prazoGeralBloqueado) return !(retificacaoLiberada && setorRetornado(setorId));
     if (isMaster || perfilCodigo === "GESTOR") return false;
     return !(statusLinha === "rascunho" || statusLinha === "rejeitada" || statusLinha === "devolvida");
@@ -1476,6 +1485,11 @@ export function FrequenciasContratadosPage() {
     <div className="p-4 md:p-6 space-y-4">
       <BannerRecuperacaoContingencia {...contingencia} />
       <FolhaBreadcrumb current="Folha Pagamento — Contratados" />
+      {canEdit && masterEdicaoAprovada && (statusAprovado(folhaStatusUnificado) || statusSetoresRaw?.some(s => statusAprovado(s.status))) && (
+        <div role="status" className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
+          <strong>Edição administrativa — folha aprovada.</strong> Os lançamentos existentes na folha aprovada podem ser corrigidos na grade sem reabrir a folha; a aprovação original é preservada.
+        </div>
+      )}
       {retificacaoLiberada && (
         <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1861,8 +1875,8 @@ export function FrequenciasContratadosPage() {
         linha={dossieProf ? linhas[dossieProf.id] : undefined}
         open={dossieOpen}
         onOpenChange={setDossieOpen}
-        canEdit={canEdit}
-        canEditSituacao={canEdit}
+        canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
+        canEditSituacao={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
         onSituacaoSalva={(sit, ini, fim) => {
           setDossieProf((p) => (p ? ({ ...p, status: sit, situacao_funcional: sit, situacao_data_inicio: ini, situacao_data_fim: fim } as any) : p));
           qc.invalidateQueries({ queryKey: ["conferencia-profissionais"] });
@@ -1904,7 +1918,7 @@ export function FrequenciasContratadosPage() {
                 : null
             }
             unidadeId={unidadeId}
-            canEdit={canEdit}
+            canEdit={canEdit && !folhaSomenteLeitura && !(masterEdicaoAprovada && statusAprovado(dossieProf ? linhas[dossieProf.id]?.status : undefined))}
             competenciaId={competenciaId}
             profissionalId={dossieProf?.id ?? null}
             folha="contratados"

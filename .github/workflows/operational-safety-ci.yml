@@ -15,6 +15,7 @@ on:
       - "src/lib/alertas-institucionais.server.ts"
       - "src/lib/notificar-competencia.server.ts"
       - "src/lib/frequencia-status-sincronizacao*"
+      - "src/lib/edicao-folha-aprovada*"
       - "src/lib/cobranca-folhas*"
       - "src/lib/cobranca-correcao*"
       - "src/lib/prazo-envio*"
@@ -72,6 +73,7 @@ jobs:
           npx vitest run
           src/lib/central-comando-resumo.test.ts
           src/lib/frequencia-status-sincronizacao.test.ts
+          src/lib/edicao-folha-aprovada.test.ts
           src/lib/frequencia-status-unidade.test.ts
           src/lib/cobranca-folhas.test.ts
           src/lib/cobranca-correcao.test.ts

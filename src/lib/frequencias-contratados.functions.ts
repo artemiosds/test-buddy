@@ -8,6 +8,7 @@ import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
 import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "./prazo-envio";
 import { linhaEditavel, MSG_LINHA_BLOQUEADA } from "./edicao-linha";
 import { assertAcessoGlobal } from "./acesso-global.server";
+import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "./edicao-folha-aprovada";
 
 // Contratados = vínculos não estatutários (comissionados vão na folha de efetivos).
 const NATUREZAS_CONTRATADO = [
@@ -446,6 +447,22 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       .maybeSingle();
     if (competenciaUnidadeErr) throw new Error(competenciaUnidadeErr.message);
 
+    const isMaster = context.claims?.is_master === true;
+    const { data: isMasterRPC } = await supabase.rpc("is_master", { _user_id: userId });
+    
+    const { data: profile } = await supabase
+      .from('usuarios')
+      .select('perfil:perfis(codigo)')
+      .eq('id', userId)
+      .maybeSingle();
+    const role = (profile?.perfil as any)?.codigo || "";
+    const isGestor = role === "GESTOR" || role === "MASTER" || role === "ADMINISTRADOR_MASTER";
+
+    const isMasterFinal = isMaster || isMasterRPC === true || isGestor;
+    const masterEdicaoAprovada = masterPodeEditarAprovada(isMasterRPC === true, role);
+
+    let statusCabecalho = "";
+    const statusSetorial = new Map<string, string>();
     if (competenciaUnidade?.id) {
       let folhaQuery = supabase
         .from("frequencias")
@@ -460,8 +477,9 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       }
       const { data: folhas, error: folhasErr } = await folhaQuery;
       if (folhasErr) throw new Error(folhasErr.message);
+      statusCabecalho = String(folhas?.[0]?.status ?? "");
       const folhaBloqueada = (folhas ?? []).some((folha: any) =>
-        ["aprovada", "aprovadas", "arquivada"].includes(String(folha.status ?? "").toLowerCase()),
+        statusArquivado(folha.status) || (statusAprovado(folha.status) && !masterEdicaoAprovada),
       );
       if (retificando && !(folhas ?? []).some(f => f.id === folhaRetificacao?.id && emRetificacao(f.status))) throw new Error(MSG_PRAZO_ENCERRADO);
       if (folhaBloqueada) {
@@ -469,18 +487,15 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       }
     }
 
-    const isMaster = context.claims?.is_master === true;
-    const { data: isMasterRPC } = await supabase.rpc("is_master", { _user_id: userId });
-    
-    const { data: profile } = await supabase
-      .from('usuarios')
-      .select('perfil:perfis(codigo)')
-      .eq('id', userId)
-      .maybeSingle();
-    const role = (profile?.perfil as any)?.codigo || "";
-    const isGestor = role === "GESTOR" || role === "MASTER" || role === "ADMINISTRADOR_MASTER";
 
-    const isMasterFinal = isMaster || isMasterRPC === true || isGestor;
+
+    if (masterEdicaoAprovada && competenciaUnidade?.id) {
+      const { data: cabecalhos, error: cabecalhosErr } = await supabase
+        .from("frequencias").select("status,setor_id")
+        .eq("competencia_unidade_id", competenciaUnidade.id).eq("tipo", "contratados").is("deleted_at", null);
+      if (cabecalhosErr) throw cabecalhosErr;
+      for (const f of cabecalhos ?? []) if (f.setor_id) statusSetorial.set(f.setor_id, String(f.status));
+    }
 
     // Existentes
     const profIds = data.linhas.map((l) => l.profissional_id);
@@ -498,8 +513,9 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
     // não recebem lançamentos numéricos — os campos são zerados no banco.
     const { data: profsStatus } = await supabase
       .from("profissionais")
-      .select("id, status")
+      .select("id, status, setor_id")
       .in("id", profIds);
+    const setorPorProf = new Map((profsStatus ?? []).map((p: any) => [p.id, p.setor_id]));
     // Férias/licença/afastamento mantêm os lançamentos digitados (Incentivo, HE…);
     // apenas desligados/inativos têm os campos numéricos zerados.
     const naoAtivos = new Set(
@@ -522,8 +538,11 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
     for (const l of data.linhas) {
       const ex = byProf.get(l.profissional_id);
       const statusExistente = String(ex?.status ?? "").toLowerCase();
-      if (ex && ["aprovada", "aprovadas", "arquivada"].includes(statusExistente)) {
-        throw new Error("Frequência aprovada ou arquivada — registro em modo somente leitura.");
+      const statusSetor = statusSetorial.get(String(setorPorProf.get(l.profissional_id) ?? ""));
+      const edicaoAprovada = statusAprovado(statusCabecalho) || statusAprovado(statusExistente) || statusAprovado(statusSetor);
+      if ([statusCabecalho, statusExistente, statusSetor].some(statusArquivado) ||
+          (edicaoAprovada && (!ex || !linhaAprovadaEditavel(masterEdicaoAprovada, !!ex, statusExistente, statusSetor ?? statusCabecalho, statusCabecalho)))) {
+        throw new Error("Folha ou linha aprovada/arquivada — somente o Master pode corrigir lançamentos já aprovados.");
       }
 
       // Mantém as regras existentes para linhas enviadas/em análise nos demais casos.
@@ -560,9 +579,9 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
         unidade_id: data.unidade_id,
         profissional_id: l.profissional_id,
         updated_by: userId,
-        status: retificando ? folhaRetificacao!.status : (l.status || (ex ? ex.status : "rascunho") || "rascunho"),
-        aprovada_em: (!retificando && l.status === "aprovada" && ex?.status !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
-        aprovada_por: (!retificando && l.status === "aprovada" && ex?.status !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
+        status: edicaoAprovada ? ex!.status : retificando ? folhaRetificacao!.status : (l.status || (ex ? ex.status : "rascunho") || "rascunho"),
+        aprovada_em: (!retificando && !edicaoAprovada && l.status === "aprovada" && ex?.status !== "aprovada") ? new Date().toISOString() : (ex?.aprovada_em ?? null),
+        aprovada_por: (!retificando && !edicaoAprovada && l.status === "aprovada" && ex?.status !== "aprovada") ? userId : (ex?.aprovada_por ?? null),
       };
 
       // Todas as linhas do lote precisam do mesmo conjunto de colunas (ver Efetivos).

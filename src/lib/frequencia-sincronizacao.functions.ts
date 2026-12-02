@@ -138,10 +138,12 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
         statusOficial = statusSincronizadoContratados(statusOficial, statuses, evento);
 
         const ref = contratados.find(c => ((c as any).status) === statusOficial) || contratados[0];
-        dataEnvio = (ref as any).enviada_em ?? dataEnvio;
-        enviadaPor = (ref as any).enviada_por ?? enviadaPor;
-        dataAprovacao = (ref as any).aprovada_em ?? dataAprovacao;
-        aprovadaPor = (ref as any).aprovada_por ?? aprovadaPor;
+        if (!(evento === "FOLHA_SALVA" && ["aprovada", "aprovadas", "arquivada"].includes(statusLido ?? ""))) {
+          dataEnvio = (ref as any).enviada_em ?? dataEnvio;
+          enviadaPor = (ref as any).enviada_por ?? enviadaPor;
+          dataAprovacao = (ref as any).aprovada_em ?? dataAprovacao;
+          aprovadaPor = (ref as any).aprovada_por ?? aprovadaPor;
+        }
       }
 
       if (statusOficial === "em_analise") {
@@ -248,7 +250,7 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
         .update(metadados as never)
         .eq("id", existente.id);
       // Autosave iniciado antes do reenvio não pode ressuscitar o status devolvido.
-      if (statusLido && emRetificacao(statusLido) && (evento === "FOLHA_SALVA" || evento === "LINHA_ALTERADA")) {
+      if (statusLido && (emRetificacao(statusLido) || (evento === "FOLHA_SALVA" && ["aprovada", "aprovadas", "arquivada"].includes(statusLido))) && (evento === "FOLHA_SALVA" || evento === "LINHA_ALTERADA")) {
         atualizacao.eq("status", statusLido as any);
       }
       const { error: updErr } = await atualizacao;
