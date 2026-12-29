@@ -61,7 +61,7 @@ const ESTILO_ATENCAO = {
   alignment: { horizontal: "left", vertical: "center", wrapText: true },
   border: { top: BORDA, bottom: BORDA, left: BORDA, right: BORDA },
 } as const;
-const FORMATO_MOEDA = "#,##0.00";
+const FORMATO_MOEDA = '"R$" #,##0.00';
 const FORMATO_QTD = "#,##0";
 const FORMATO_PCT = "0.0%";
 
@@ -93,6 +93,7 @@ function montarAba(
     mesclagens?: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }>;
     formulas?: Formula[];
     colunasMoeda?: number[];
+    estilosCelulas?: Record<string, Record<string, unknown>>;
     congelar?: { xSplit: string; ySplit: string };
   },
 ) {
@@ -149,6 +150,9 @@ function montarAba(
     ws[ref] = cell;
   }
 
+  for (const [ref, estilo] of Object.entries(opts.estilosCelulas ?? {})) {
+    if (ws[ref]) ws[ref].s = { ...ws[ref].s, ...estilo };
+  }
   for (const ref of opts.alertas ?? []) {
     if (ws[ref]) ws[ref].s = ESTILO_ALERTA;
   }
@@ -252,18 +256,27 @@ export function montarWorkbookPlanilhaGeral(opts: OpcoesExportacaoPlanilhaGeral)
     linhas.push([]);
     linhas.push(["CLASSES DE VÍNCULO DOS ATIVOS (detalhe; EFETIVOS + demais = PRESTADORES no agrupamento E/P)"]);
     const linhaCabClasses = linhas.length + 1;
-    linhas.push(["CLASSE", "QTD", "GRÁFICO (barra por fórmula)"]);
+    linhas.push(["CLASSE", "QTD", "GRÁFICO (barra por fórmula)", "% DOS ATIVOS"]);
     const primeiraClasse = linhas.length + 1;
     const maxClasse = Math.max(1, ...CLASSES_DETALHADAS.map((c) => dados.ativos.classes[c]));
     CLASSES_DETALHADAS.forEach((classe, i) => {
       const qtd = dados.ativos.classes[classe];
       const r = primeiraClasse + i;
-      linhas.push([ROTULO_CLASSE[classe], qtd, "█".repeat(Math.round((qtd / maxClasse) * 40))]);
+      linhas.push([ROTULO_CLASSE[classe], qtd, "█".repeat(Math.max(qtd > 0 ? 1 : 0, Math.round((qtd / maxClasse) * 34))), dados.ativos.total ? qtd / dados.ativos.total : null]);
       formulas.push({
         ref: `C${r}`,
-        formula: `REPT("█",ROUND(B${r}/MAX($B$${primeiraClasse}:$B$${primeiraClasse + CLASSES_DETALHADAS.length - 1})*40,0))`,
-        valor: "█".repeat(Math.round((qtd / maxClasse) * 40)),
+        formula: `REPT("█",MAX(IF(B${r}>0,1,0),ROUND(B${r}/MAX($B$${primeiraClasse}:$B$${primeiraClasse + CLASSES_DETALHADAS.length - 1})*34,0)))`,
+        valor: "█".repeat(Math.max(qtd > 0 ? 1 : 0, Math.round((qtd / maxClasse) * 34))),
         formato: "@",
+      });
+    });
+    CLASSES_DETALHADAS.forEach((classe, i) => {
+      const r = primeiraClasse + i;
+      formulas.push({
+        ref: `D${r}`,
+        formula: `IF(SUM($B$${primeiraClasse}:$B$${primeiraClasse + CLASSES_DETALHADAS.length - 1})=0,"",B${r}/SUM($B$${primeiraClasse}:$B$${primeiraClasse + CLASSES_DETALHADAS.length - 1}))`,
+        valor: dados.ativos.total ? dados.ativos.classes[classe] / dados.ativos.total : null,
+        formato: FORMATO_PCT,
       });
     });
     const linhaTotalClasses = linhas.length + 1;
@@ -276,25 +289,40 @@ export function montarWorkbookPlanilhaGeral(opts: OpcoesExportacaoPlanilhaGeral)
 
     // Gráfico de barras: ativos por local.
     linhas.push([]);
-    linhas.push(["GRÁFICO — ATIVOS POR LOCAL (barra por fórmula; gráfico nativo não é gerado pela biblioteca de exportação)"]);
+    linhas.push(["GRÁFICO — ATIVOS POR LOCAL (Efetivos × Prestadores, barras empilhadas por fórmula com % dos ativos)"]);
     const linhaCabGrafico = linhas.length + 1;
-    linhas.push(["LOCAL", "EFETIVOS", "PRESTADORES", "TOTAL", "GRÁFICO TOTAL"]);
+    linhas.push(["LOCAL", "EFETIVOS", "PRESTADORES", "TOTAL", "GRÁFICO EFETIVOS", "GRÁFICO PRESTADORES", "% DOS ATIVOS"]);
     const primeiraGrafico = linhas.length + 1;
     const maxMacro = Math.max(1, ...macros.map((m) => dados.porMacro[m]?.total ?? 0));
     macros.forEach((macro, i) => {
       const c = dados.porMacro[macro] ?? { efetivos: 0, prestadores: 0, total: 0 };
       const r = primeiraGrafico + i;
       const col = colunaLetra(1 + i);
-      linhas.push([rotulo(macro), c.efetivos, c.prestadores, c.total, "█".repeat(Math.round((c.total / maxMacro) * 40))]);
+      linhas.push([rotulo(macro), c.efetivos, c.prestadores, c.total,
+        "█".repeat(Math.max(c.efetivos > 0 ? 1 : 0, Math.round((c.efetivos / maxMacro) * 30))),
+        "█".repeat(Math.max(c.prestadores > 0 ? 1 : 0, Math.round((c.prestadores / maxMacro) * 30))),
+        dados.ativos.total ? c.total / dados.ativos.total : null]);
       formulas.push(
         { ref: `B${r}`, formula: `${col}${linhaE}`, valor: c.efetivos },
         { ref: `C${r}`, formula: `${col}${linhaP}`, valor: c.prestadores },
         { ref: `D${r}`, formula: `SUM(B${r}:C${r})`, valor: c.total },
         {
           ref: `E${r}`,
-          formula: `IF(MAX($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1})=0,"",REPT("█",ROUND(D${r}/MAX($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1})*40,0)))`,
-          valor: "█".repeat(Math.round((c.total / maxMacro) * 40)),
+          formula: `REPT("█",MAX(IF(B${r}>0,1,0),ROUND(B${r}/MAX($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1})*30,0)))`,
+          valor: "█".repeat(Math.max(c.efetivos > 0 ? 1 : 0, Math.round((c.efetivos / maxMacro) * 30))),
           formato: "@",
+        },
+        {
+          ref: `F${r}`,
+          formula: `REPT("█",MAX(IF(C${r}>0,1,0),ROUND(C${r}/MAX($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1})*30,0)))`,
+          valor: "█".repeat(Math.max(c.prestadores > 0 ? 1 : 0, Math.round((c.prestadores / maxMacro) * 30))),
+          formato: "@",
+        },
+        {
+          ref: `G${r}`,
+          formula: `IF(SUM($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1})=0,"",D${r}/SUM($D$${primeiraGrafico}:$D$${primeiraGrafico + macros.length - 1}))`,
+          valor: dados.ativos.total ? c.total / dados.ativos.total : null,
+          formato: FORMATO_PCT,
         },
       );
     });
@@ -420,7 +448,7 @@ export function montarWorkbookPlanilhaGeral(opts: OpcoesExportacaoPlanilhaGeral)
       formulas.push(
         { ref: `${colunaLetra(colTotalE)}${r}`, formula: `SUM(${colsE})`, valor: linha.total.efetivos },
         { ref: `${colunaLetra(colTotalP)}${r}`, formula: `SUM(${colsP})`, valor: linha.total.prestadores },
-        { ref: `${colunaLetra(colTotal)}${r}`, formula: `SUM(B${r}:${colunaLetra(colTotalP - 1)}${r})`, valor: linha.total.total },
+        { ref: `${colunaLetra(colTotal)}${r}`, formula: `${colunaLetra(colTotalE)}${r}+${colunaLetra(colTotalP)}${r}`, valor: linha.total.total },
       );
       if (linha.semFuncao) alertas.push(`A${r}`);
     });
@@ -671,7 +699,9 @@ export function montarWorkbookPlanilhaGeral(opts: OpcoesExportacaoPlanilhaGeral)
       const fonteRotulo = (f: LinhaFolhaMes) =>
         f.fonte === "historico_modelo"
           ? "HISTÓRICO IMPORTADO DO MODELO (sem recálculo)"
-          : f.fonte === "sistema_sem_bruto_liquido"
+          : f.fonte === "sistema_calculado"
+            ? `CALCULADO NO SISTEMA — frequências aprovadas × Folha Financeira configurada${f.semBaseCalculo ? ` (${f.semBaseCalculo} sem salário-base na configuração)` : ""}`
+            : f.fonte === "sistema_sem_bruto_liquido"
             ? "Sistema tem snapshot sem bruto/líquido da folha (lacuna de valor; presença ao lado)"
             : f.temCompetencia
               ? "Competência sem snapshot de folha (lacuna)"
@@ -731,59 +761,78 @@ export function montarWorkbookPlanilhaGeral(opts: OpcoesExportacaoPlanilhaGeral)
           });
         }
       }
-      // Resumo anual por mês (gráfico de barras do líquido geral).
+      // Resumo anual por mês: Prestadores × FOPAG, variação e gráfico
+      // empilhado por fórmula (duas barras coloridas, escala do líquido geral).
       linhas.push([]);
-      linhas.push(["RESUMO — VALOR FOLHA POR MÊS (líquido geral; barra por fórmula)"]);
+      linhas.push(["RESUMO — VALOR FOLHA POR MÊS (Prestadores × FOPAG; gráfico empilhado por fórmula)"]);
       const linhaCabResumo = linhas.length + 1;
-      linhas.push(["MÊS", "GERAL BRUTO", "GERAL LÍQUIDO", "GRÁFICO LÍQUIDO"]);
+      linhas.push([
+        "MÊS", "PRESTADORES LÍQUIDO", "FOPAG LÍQUIDO", "GERAL BRUTO", "GERAL LÍQUIDO",
+        "VARIAÇÃO LÍQUIDO %", "GRÁFICO PRESTADORES", "GRÁFICO FOPAG", "FONTE",
+      ]);
       const primeiraResumo = linhas.length + 1;
-      const maxLiquido = Math.max(
-        1,
-        ...folha.map((f) =>
-          f.setores.reduce(
-            (a, s) => a + (s.prestadoresLiquido ?? 0) + (s.fopagLiquido ?? 0),
-            0,
-          ),
-        ),
-      );
+      const estilosResumo: Record<string, Record<string, unknown>> = {};
+      const totaisMes = folha.map((f) => ({
+        prestLiq: f.setores.reduce((a, x) => a + (x.prestadoresLiquido ?? 0), 0),
+        fopagLiq: f.setores.reduce((a, x) => a + (x.fopagLiquido ?? 0), 0),
+        bruto: f.setores.reduce((a, x) => a + (x.prestadoresBruto ?? 0) + (x.fopagBruto ?? 0), 0),
+        temValor: f.setores.some((x) => x.prestadoresLiquido != null || x.fopagLiquido != null),
+      }));
+      const maxLiquido = Math.max(1, ...totaisMes.map((t) => t.prestLiq + t.fopagLiq));
+      const barra = (valor: number) => "█".repeat(Math.max(valor > 0 ? 1 : 0, Math.round((valor / maxLiquido) * 34)));
       folha.forEach((mesFolha, i) => {
         const r = primeiraResumo + i;
         const linhaTotal = linhasTotalMes[i];
-        const bruto = mesFolha.setores.reduce(
-          (a, s) => a + (s.prestadoresBruto ?? 0) + (s.fopagBruto ?? 0), 0,
-        );
-        const liquido = mesFolha.setores.reduce(
-          (a, s) => a + (s.prestadoresLiquido ?? 0) + (s.fopagLiquido ?? 0), 0,
-        );
-        const temValor = mesFolha.setores.some(
-          (s) => s.prestadoresLiquido != null || s.fopagLiquido != null,
-        );
+        const t = totaisMes[i];
+        const liquido = t.prestLiq + t.fopagLiq;
+        const anterior = i > 0 && totaisMes[i - 1].temValor ? totaisMes[i - 1].prestLiq + totaisMes[i - 1].fopagLiq : null;
+        const variacao = t.temValor && anterior ? liquido / anterior - 1 : null;
         linhas.push([
           mesFolha.rotulo,
-          temValor ? bruto : null,
-          temValor ? liquido : null,
-          temValor ? "█".repeat(Math.round((liquido / maxLiquido) * 40)) : null,
+          t.temValor ? t.prestLiq : null,
+          t.temValor ? t.fopagLiq : null,
+          t.temValor ? t.bruto : null,
+          t.temValor ? liquido : null,
+          variacao,
+          t.temValor ? barra(t.prestLiq) : null,
+          t.temValor ? barra(t.fopagLiq) : null,
+          fonteRotulo(mesFolha),
         ]);
         formulas.push(
-          { ref: `B${r}`, formula: `IF(G${linhaTotal}="","",G${linhaTotal})`, valor: temValor ? bruto : null },
-          { ref: `C${r}`, formula: `IF(H${linhaTotal}="","",H${linhaTotal})`, valor: temValor ? liquido : null },
+          { ref: `B${r}`, formula: `IF(D${linhaTotal}="","",D${linhaTotal})`, valor: t.temValor ? t.prestLiq : null },
+          { ref: `C${r}`, formula: `IF(F${linhaTotal}="","",F${linhaTotal})`, valor: t.temValor ? t.fopagLiq : null },
+          { ref: `D${r}`, formula: `IF(G${linhaTotal}="","",G${linhaTotal})`, valor: t.temValor ? t.bruto : null },
+          { ref: `E${r}`, formula: `IF(H${linhaTotal}="","",H${linhaTotal})`, valor: t.temValor ? liquido : null },
           {
-            ref: `D${r}`,
-            formula: `IF(C${r}="","",REPT("█",ROUND(C${r}/MAX($C$${primeiraResumo}:$C$${primeiraResumo + folha.length - 1})*40,0)))`,
-            valor: temValor ? "█".repeat(Math.round((liquido / maxLiquido) * 40)) : null,
-            formato: "@",
+            ref: `F${r}`,
+            formula: i === 0 ? `""` : `IF(OR(E${r}="",E${r - 1}="",E${r - 1}=0),"",E${r}/E${r - 1}-1)`,
+            valor: variacao, formato: FORMATO_PCT,
+          },
+          {
+            ref: `G${r}`,
+            formula: `IF(B${r}="","",REPT("█",MAX(IF(B${r}>0,1,0),ROUND(B${r}/MAX($E$${primeiraResumo}:$E$${primeiraResumo + folha.length - 1})*34,0))))`,
+            valor: t.temValor ? barra(t.prestLiq) : null, formato: "@",
+          },
+          {
+            ref: `H${r}`,
+            formula: `IF(C${r}="","",REPT("█",MAX(IF(C${r}>0,1,0),ROUND(C${r}/MAX($E$${primeiraResumo}:$E$${primeiraResumo + folha.length - 1})*34,0))))`,
+            valor: t.temValor ? barra(t.fopagLiq) : null, formato: "@",
           },
         );
+        estilosResumo[`G${r}`] = { font: { bold: true, color: { rgb: "0F766E" } }, alignment: { horizontal: "left", vertical: "center" } };
+        estilosResumo[`H${r}`] = { font: { bold: true, color: { rgb: "B45309" } }, alignment: { horizontal: "left", vertical: "center" } };
       });
       const linhaNota = linhas.length;
       linhas.push([
         "Setores na ordem do modelo: " + SETORES_FOLHA.join(", ") + ". " +
           "Jan–abr/2026: histórico importado do modelo, rotulado, sem recálculo (maio fora: parcial/inconsistente). " +
-          "Os snapshots do sistema guardam parâmetros e salário por profissional, mas não o bruto/líquido mensal da folha: " +
-          "nesses meses o valor é lacuna sinalizada e só a presença (snapshots/profissionais) é exibida. Não preencher com estimativa.",
+          "Meses com frequência aprovada: valor CALCULADO pelo motor da Folha Financeira configurada sobre as linhas aprovadas " +
+          "(uma por profissional/mês/tipo, espelho geral × setor deduplicado), rotulado na coluna FONTE — não é o valor oficial da FOPAG/prestadores. " +
+          "Mês sem linha aprovada continua lacuna sinalizada, nunca zero.",
       ]);
       montarAba(wb, "VALOR FOLHA", linhas, {
         larguras: [16, 28, 20, 20, 18, 18, 18, 18, 16, 16, 20, 20, 56],
+        estilosCelulas: estilosResumo,
         titulos: [0, linhaCabResumo - 2],
         cabecalhos: [1, linhaCabResumo - 1],
         notas: [linhaNota],

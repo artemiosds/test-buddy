@@ -1011,17 +1011,40 @@ export type LinhaFolhaMes = {
   mes: number;
   rotulo: string;
   temCompetencia: boolean;
-  fonte: "historico_modelo" | "sistema_sem_bruto_liquido" | "lacuna";
+  fonte: "historico_modelo" | "sistema_calculado" | "sistema_sem_bruto_liquido" | "lacuna";
   setores: LinhaFolhaSetor[];
   pisoGeral: number | null;
+  /** Profissionais aprovados sem salário-base/cargo/nível na configuração. */
+  semBaseCalculo?: number;
 };
 
 /**
+ * VALOR FOLHA calculado no sistema (não é histórico do modelo nem valor
+ * oficial da FOPAG): frequências APROVADAS do mês × motor da Folha
+ * Financeira configurada (calcularFolha), agregado por setor do modelo.
+ * Mês/setor sem linha aprovada continua lacuna (null), nunca zero.
+ */
+export type ValorFolhaCalculadoMes = {
+  setores: Array<{
+    setor: string;
+    prestadoresBruto: number | null;
+    prestadoresLiquido: number | null;
+    fopagBruto: number | null;
+    fopagLiquido: number | null;
+    profissionaisPrestadores: number;
+    profissionaisFopag: number;
+  }>;
+  semBaseCalculo: number;
+};
+export type ValorFolhaCalculado = Record<number, ValorFolhaCalculadoMes>;
+
+/**
  * VALOR FOLHA no formato do modelo: mês × setor × Prestadores/FOPAG
- * bruto/líquido. Os snapshots do sistema guardam parâmetros e salário
- * por profissional, NÃO bruto/líquido da folha — por isso os valores do
- * sistema são lacuna sinalizada e só a presença (snapshots/profissionais)
- * é exibida. Jan–abr/2026 vêm do histórico importado do modelo.
+ * bruto/líquido. Jan–abr/2026 vêm do histórico importado do modelo.
+ * Nos meses com frequência aprovada, o valor é CALCULADO pelo motor da
+ * Folha Financeira configurada sobre as linhas aprovadas (fonte
+ * "sistema_calculado", rotulada) — os snapshots guardam parâmetros e
+ * salário, mas não bruto/líquido agregado. Sem linha aprovada, lacuna.
  */
 export function folhaSetoresMensal(
   ano: number,
@@ -1029,26 +1052,35 @@ export function folhaSetoresMensal(
   snapshots: ResumoSnapshotFolha[],
   piso: LinhaPisoMensal[],
   historico?: HistoricoModelo | null,
+  calculado?: ValorFolhaCalculado | null,
 ): LinhaFolhaMes[] {
   return MESES.map((rotulo, idx) => {
     const mes = idx + 1;
     const hist = historico?.[mes];
+    const calc = !hist ? calculado?.[mes] : undefined;
     const doMes = snapshots.filter((s) => s.ano === ano && s.mes === mes);
     const setores: LinhaFolhaSetor[] = SETORES_FOLHA.map((setor) => {
       const histSetor = hist?.setores.find((x) => normalizarNome(x.setor) === normalizarNome(setor));
+      const calcSetor = calc?.setores.find((x) => normalizarNome(x.setor) === normalizarNome(setor));
       const snaps = doMes.filter((s) => setorFolhaDe(s.unidade, s.setor) === setor);
       const prest = snaps.filter((s) => s.tipo === "contratados");
       const fopag = snaps.filter((s) => s.tipo === "efetivos");
       return {
         setor,
-        prestadoresBruto: histSetor?.prestadoresBruto ?? null,
-        prestadoresLiquido: histSetor?.prestadoresLiquido ?? null,
-        fopagBruto: histSetor?.fopagBruto ?? null,
-        fopagLiquido: histSetor?.fopagLiquido ?? null,
+        prestadoresBruto: histSetor?.prestadoresBruto ?? calcSetor?.prestadoresBruto ?? null,
+        prestadoresLiquido: histSetor?.prestadoresLiquido ?? calcSetor?.prestadoresLiquido ?? null,
+        fopagBruto: histSetor?.fopagBruto ?? calcSetor?.fopagBruto ?? null,
+        fopagLiquido: histSetor?.fopagLiquido ?? calcSetor?.fopagLiquido ?? null,
         snapshotsPrestadores: prest.reduce((a, s) => a + s.snapshots, 0),
         snapshotsFopag: fopag.reduce((a, s) => a + s.snapshots, 0),
-        profissionaisPrestadores: prest.reduce((a, s) => a + s.profissionais, 0),
-        profissionaisFopag: fopag.reduce((a, s) => a + s.profissionais, 0),
+        profissionaisPrestadores: Math.max(
+          prest.reduce((a, s) => a + s.profissionais, 0),
+          calcSetor?.profissionaisPrestadores ?? 0,
+        ),
+        profissionaisFopag: Math.max(
+          fopag.reduce((a, s) => a + s.profissionais, 0),
+          calcSetor?.profissionaisFopag ?? 0,
+        ),
       };
     });
     const temCompetencia = competencias.some((c) => c.ano === ano && c.mes === mes);
@@ -1057,7 +1089,14 @@ export function folhaSetoresMensal(
       mes,
       rotulo,
       temCompetencia,
-      fonte: hist ? "historico_modelo" : doMes.length ? "sistema_sem_bruto_liquido" : "lacuna",
+      fonte: hist
+        ? "historico_modelo"
+        : calc
+          ? "sistema_calculado"
+          : doMes.length
+            ? "sistema_sem_bruto_liquido"
+            : "lacuna",
+      semBaseCalculo: calc?.semBaseCalculo ?? 0,
       setores,
       pisoGeral: piso.find((p) => p.ano === ano && p.mes === mes)?.geral ?? null,
     };

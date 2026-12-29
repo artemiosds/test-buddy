@@ -25,6 +25,8 @@ import { useCompetenciasLookup } from "@/hooks/use-lookups";
 import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 import { podeDadosSalariais } from "@/lib/relatorios-permissoes";
+import { calcularFolha, parseFinanceiro } from "@/lib/folha-financeira";
+import { parseNumeroPtBr } from "@/lib/numero-ptbr";
 import { formatCompetencia } from "@/lib/formatters";
 import { caixaAlta } from "@/lib/caixa-alta";
 import {
@@ -43,6 +45,7 @@ import {
   pisoMensal,
   reconciliarPiso,
   rotuloMacro,
+  setorFolhaDe,
   valoresSalariaisPorFuncao,
   type HistoricoModelo,
   type LinhaPisoCompetencia,
@@ -51,6 +54,7 @@ import {
   type ParametrosFinanceiros,
   type ProfissionalPlanilha,
   type ResumoSnapshotFolha,
+  type ValorFolhaCalculado,
 } from "@/lib/planilha-geral-servidores";
 import { exportarPlanilhaGeralServidoresXlsx } from "@/lib/planilha-geral-servidores-export";
 import {
@@ -172,7 +176,7 @@ function PlanilhaGeralServidores() {
       const camposBase =
         "id, nome_completo, status, cargo_id, funcao_id, vinculo_id, unidade_id, setor_id, situacao_data_inicio, situacao_data_fim";
       const campos = podeSalarial
-        ? `${camposBase}, salario_base, salario_bruto, salario_liquido, horas_extras, adicional_noturno, gratificacao_incentivo`
+        ? `${camposBase}, salario_base, salario_bruto, salario_liquido, horas_extras, adicional_noturno, gratificacao_incentivo, atuacao_esf`
         : camposBase;
       const [profs, cargos, funcoes, vinculos, unidades, setores, macroRows] = await Promise.all([
         buscarTudo<ProfRow>((inicio, fim) => {
@@ -180,7 +184,7 @@ function PlanilhaGeralServidores() {
           if (unidadesFiltro) q = q.in("unidade_id", unidadesFiltro);
           return q.order("id").range(inicio, fim) as unknown as PromiseLike<{ data: ProfRow[] | null; error: unknown }>;
         }),
-        supabase.from("cargos").select("id, nome"),
+        supabase.from("cargos").select("id, nome, nivel, carga_horaria_semanal"),
         supabase.from("funcoes").select("id, nome"),
         supabase.from("vinculos").select("id, nome, natureza"),
         supabase.from("unidades").select("id, nome").is("deleted_at", null),
@@ -243,6 +247,7 @@ function PlanilhaGeralServidores() {
       let snapshots: ResumoSnapshotFolha[] = [];
       let parametros: ParametrosFinanceiros | null = null;
       let financeiroFechamentos = new Map<string, Record<string, unknown>>();
+      let folhaCalculada: ValorFolhaCalculado = {};
       if (podeSalarial) {
         const classePorProf = new Map(
           profissionais.map((p) => [p.id, classeVinculoDe(p.vinculoNatureza, p.vinculoNome)]),
@@ -311,7 +316,8 @@ function PlanilhaGeralServidores() {
         const folhaRows = await buscarTudo<Record<string, unknown>>((inicio, fim) => {
           let q = supabase
             .from("folha_financeira_snapshots")
-            .select("tipo, competencia_id, unidade_id, setor_id, salarios");
+            .select("tipo, competencia_id, unidade_id, setor_id, salarios")
+            .eq("ativo", true);
           if (unidadesFiltro) q = q.in("unidade_id", unidadesFiltro);
           return q.order("id").range(inicio, fim) as unknown as PromiseLike<{
             data: Record<string, unknown>[] | null;
@@ -357,6 +363,172 @@ function PlanilhaGeralServidores() {
           );
         }
 
+
+        // VALOR FOLHA calculado: frequências APROVADAS do ano × motor da
+        // Folha Financeira configurada. Era a lacuna de ago/2026 em diante:
+        // a geração só lia histórico jan–abr e presença de snapshots, nunca
+        // calculava bruto/líquido das linhas aprovadas.
+        try {
+          const configRes = await supabase
+            .from("municipio_config")
+            .select("parametros")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          const paramsCalc = parseFinanceiro(
+            ((configRes.data?.parametros ?? {}) as Record<string, unknown>).financeiro,
+          );
+          paramsCalc.nivelPorCargo = Object.fromEntries(
+            (cargos.data ?? []).map((c: any) => [c.id, c.nivel ?? null]),
+          );
+          const cargaCargo = new Map((cargos.data ?? []).map((c: any) => [c.id, c.carga_horaria_semanal ?? null]));
+          const profPorId = new Map(profs.map((x: any) => [x.id, x]));
+          const compAno = new Map(
+            (competencias ?? []).filter((c) => c.ano === ano).map((c) => [c.id, c]),
+          );
+          type LinhaCalc = {
+            mes: number; tipo: "efetivos" | "contratados"; profissionalId: string;
+            unidade: string | null; setor: string | null; atualizadoEm: string;
+            entrada: Parameters<typeof calcularFolha>[0];
+          };
+          const linhasCalc = new Map<string, LinhaCalc>();
+          const registrar = (l: LinhaCalc) => {
+            const chave = `${l.tipo}|${l.mes}|${l.profissionalId}`;
+            const anterior = linhasCalc.get(chave);
+            // Espelho geral × setor: uma linha por profissional/mês/tipo,
+            // a mais recente — nunca somar o mesmo profissional duas vezes.
+            if (!anterior || l.atualizadoEm >= anterior.atualizadoEm) linhasCalc.set(chave, l);
+          };
+          const entradaBase = (profId: string, cargoLinha: string | null, tipo: "efetivos" | "contratados") => {
+            const prof: any = profPorId.get(profId);
+            const cargoId = cargoLinha ?? prof?.cargo_id ?? null;
+            const sal = parseNumeroPtBr(prof?.salario_base);
+            return {
+              tipo, cargo_id: cargoId,
+              salario_proprio: sal > 0 ? sal : null,
+              carga_cargo: cargoId ? (cargaCargo.get(cargoId) ?? null) : null,
+              vinculo_nome: prof?.vinculo_id ? (vinculoPorId.get(prof.vinculo_id)?.nome ?? null) : null,
+              esf: !!prof?.atuacao_esf,
+            };
+          };
+          const n = (v: unknown) => parseNumeroPtBr(v);
+
+          const cabecalhos = await buscarTudo<Record<string, any>>((inicio, fim) =>
+            supabase
+              .from("frequencias")
+              .select("id, tipo, status, setor_id, competencia_unidade:competencia_unidades!inner(competencia_id, unidade_id)")
+              .in("status", ["aprovada", "arquivada"] as any)
+              .is("deleted_at", null)
+              .order("id")
+              .range(inicio, fim) as unknown as PromiseLike<{ data: Record<string, any>[] | null; error: unknown }>,
+          );
+          const cabecalhoPorId = new Map<string, Record<string, any>>();
+          for (const cab of cabecalhos) {
+            const cu = cab.competencia_unidade;
+            const comp = cu ? compAno.get(String(cu.competencia_id)) : undefined;
+            if (!comp) continue;
+            if (unidadesFiltro && !unidadesFiltro.includes(String(cu.unidade_id))) continue;
+            cabecalhoPorId.set(String(cab.id), { ...cab, mes: comp.mes, unidade_id: cu.unidade_id });
+          }
+          const idsFolhas = [...cabecalhoPorId.keys()];
+          for (let i = 0; i < idsFolhas.length; i += 150) {
+            const lote = idsFolhas.slice(i, i + 150);
+            const linhasEf = await buscarTudo<Record<string, any>>((inicio, fim) =>
+              supabase
+                .from("frequencia_profissional")
+                .select("frequencia_id, profissional_id, cargo_id, updated_at, dias_trabalhados, faltas_justificadas, faltas_injustificadas, he_50, he_100, plantoes_extras, sobreaviso, atestado, adicional_noturno, incentivo")
+                .in("frequencia_id", lote)
+                .is("deleted_at", null)
+                .order("id")
+                .range(inicio, fim) as unknown as PromiseLike<{ data: Record<string, any>[] | null; error: unknown }>,
+            );
+            for (const r of linhasEf) {
+              const cab = cabecalhoPorId.get(String(r.frequencia_id));
+              if (!cab || !r.profissional_id) continue;
+              const tipo = cab.tipo === "contratados" ? "contratados" : "efetivos";
+              registrar({
+                mes: cab.mes, tipo, profissionalId: String(r.profissional_id),
+                unidade: cab.unidade_id ? (nomeUnidade.get(String(cab.unidade_id)) ?? null) : null,
+                setor: cab.setor_id ? (nomeSetor.get(String(cab.setor_id)) ?? null) : null,
+                atualizadoEm: String(r.updated_at ?? ""),
+                entrada: {
+                  ...entradaBase(String(r.profissional_id), r.cargo_id ?? null, tipo),
+                  diasTrabalhados: n(r.dias_trabalhados),
+                  faltasJustificadas: n(r.faltas_justificadas),
+                  faltasInjustificadas: n(r.faltas_injustificadas),
+                  atestado: n(r.atestado), he50: n(r.he_50), he100: n(r.he_100),
+                  adn: n(r.adicional_noturno), plantoes: n(r.plantoes_extras),
+                  sobreaviso: n(r.sobreaviso), incentivo: n(r.incentivo),
+                },
+              });
+            }
+          }
+          if (compAno.size) {
+            const linhasCt = await buscarTudo<Record<string, any>>((inicio, fim) => {
+              let q = supabase
+                .from("frequencias_contratados")
+                .select("competencia_id, unidade_id, profissional_id, updated_at, dias_trabalhados, dias_falta, he_50, he_100, plantoes, sobreaviso, atestado, adn, incentivo")
+                .in("competencia_id", [...compAno.keys()])
+                .in("status", ["aprovada", "arquivada"] as any)
+                .is("deleted_at", null);
+              if (unidadesFiltro) q = q.in("unidade_id", unidadesFiltro);
+              return q.order("id").range(inicio, fim) as unknown as PromiseLike<{ data: Record<string, any>[] | null; error: unknown }>;
+            });
+            for (const r of linhasCt) {
+              const comp = compAno.get(String(r.competencia_id));
+              if (!comp || !r.profissional_id) continue;
+              const prof: any = profPorId.get(String(r.profissional_id));
+              registrar({
+                mes: comp.mes, tipo: "contratados", profissionalId: String(r.profissional_id),
+                unidade: r.unidade_id ? (nomeUnidade.get(String(r.unidade_id)) ?? null) : null,
+                setor: prof?.setor_id ? (nomeSetor.get(String(prof.setor_id)) ?? null) : null,
+                atualizadoEm: String(r.updated_at ?? ""),
+                entrada: {
+                  ...entradaBase(String(r.profissional_id), null, "contratados"),
+                  diasTrabalhados: n(r.dias_trabalhados),
+                  faltasJustificadas: 0, faltasInjustificadas: n(r.dias_falta),
+                  atestado: n(r.atestado), he50: n(r.he_50), he100: n(r.he_100),
+                  adn: n(r.adn), plantoes: n(r.plantoes),
+                  sobreaviso: n(r.sobreaviso), incentivo: n(r.incentivo),
+                },
+              });
+            }
+          }
+          const acumulado = new Map<string, any>();
+          for (const l of linhasCalc.values()) {
+            const resultado = calcularFolha(l.entrada, paramsCalc);
+            const setor = setorFolhaDe(l.unidade, l.setor);
+            const chave = `${l.mes}|${setor}`;
+            const atual = acumulado.get(chave) ?? {
+              mes: l.mes, setor,
+              prestadoresBruto: null, prestadoresLiquido: null,
+              fopagBruto: null, fopagLiquido: null,
+              profissionaisPrestadores: 0, profissionaisFopag: 0, semBase: 0,
+            };
+            if (resultado.origemBase === "sem_base") atual.semBase += 1;
+            if (l.tipo === "contratados") {
+              atual.prestadoresBruto = (atual.prestadoresBruto ?? 0) + resultado.bruto;
+              atual.prestadoresLiquido = (atual.prestadoresLiquido ?? 0) + resultado.liquido;
+              atual.profissionaisPrestadores += 1;
+            } else {
+              atual.fopagBruto = (atual.fopagBruto ?? 0) + resultado.bruto;
+              atual.fopagLiquido = (atual.fopagLiquido ?? 0) + resultado.liquido;
+              atual.profissionaisFopag += 1;
+            }
+            acumulado.set(chave, atual);
+          }
+          for (const a of acumulado.values()) {
+            const mesCalc = (folhaCalculada[a.mes] ??= { setores: [], semBaseCalculo: 0 });
+            mesCalc.semBaseCalculo += a.semBase;
+            const { mes: _mes, semBase: _sb, ...setorCalc } = a;
+            mesCalc.setores.push(setorCalc);
+          }
+        } catch {
+          // Sem cálculo, VALOR FOLHA volta à lacuna sinalizada — nunca quebra a tela.
+          folhaCalculada = {};
+        }
+
         if (fechamentos.length) {
           const finRes = await dbSolto
             .from("planilha_geral_fechamento_financeiro")
@@ -376,7 +548,7 @@ function PlanilhaGeralServidores() {
       }
 
       return {
-        profissionais, piso, pisoCompetencia, snapshots, parametros,
+        profissionais, piso, pisoCompetencia, snapshots, parametros, folhaCalculada,
         mapa, mapaDoBanco, fechamentos, financeiroFechamentos,
       };
     },
@@ -456,7 +628,7 @@ function PlanilhaGeralServidores() {
   const folhaDoAnoCalculada = useMemo(
     () =>
       query.data && podeSalarial
-        ? folhaSetoresMensal(ano, competencias ?? [], query.data.snapshots, pisoDoAnoCalculado, historico)
+        ? folhaSetoresMensal(ano, competencias ?? [], query.data.snapshots, pisoDoAnoCalculado, historico, query.data.folhaCalculada)
         : [],
     [query.data, podeSalarial, ano, competencias, pisoDoAnoCalculado, historico],
   );

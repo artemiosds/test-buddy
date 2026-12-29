@@ -230,6 +230,26 @@ describe("piso, reconciliação e folha", () => {
     expect(hmoDez).toMatchObject({ prestadoresBruto: null, snapshotsPrestadores: 122 });
     expect(folha[5].fonte).toBe("lacuna");
   });
+
+  it("VALOR FOLHA calculado preenche mês aprovado sem histórico, rotulado", () => {
+    const folha = folhaSetoresMensal(2026, [{ ano: 2026, mes: 9 }], [], pisoMensal([], 2026), null, {
+      9: {
+        semBaseCalculo: 2,
+        setores: [{
+          setor: "HMO", prestadoresBruto: 1000, prestadoresLiquido: 900,
+          fopagBruto: 2000, fopagLiquido: 1600,
+          profissionaisPrestadores: 3, profissionaisFopag: 4,
+        }],
+      },
+    });
+    expect(folha[8].fonte).toBe("sistema_calculado");
+    expect(folha[8].semBaseCalculo).toBe(2);
+    expect(folha[8].setores.find((x) => x.setor === "HMO")).toMatchObject({
+      prestadoresBruto: 1000, fopagLiquido: 1600, profissionaisFopag: 4,
+    });
+    expect(folha[7].fonte).toBe("lacuna");
+    expect(folha[7].setores[0].prestadoresBruto).toBeNull();
+  });
 });
 
 describe("parâmetros gravados e snapshot", () => {
