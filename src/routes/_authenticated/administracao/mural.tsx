@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from '@tanstack/react-router';
 import { MuralAvisosList } from '@/components/mural/MuralAvisosList';
 
@@ -21,7 +20,7 @@ import { useSearch } from '@tanstack/react-router';
 
 const LazyAvisoForm = lazy(() => import('@/components/mural/AvisoForm').then(m => ({ default: m.AvisoForm })));
 
-export const Route = createFileRoute('/_authenticated/administracao/mural')({ errorComponent: ErrorComponent,
+export const Route = createFileRoute('/_authenticated/administracao/mural')({ 
   component: MuralAdminPage,
 });
 

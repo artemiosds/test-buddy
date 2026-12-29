@@ -32,7 +32,6 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { criarSistema, editarSistema } from "@/lib/sistemas-externos-admin.functions";
-import { gerarParDeChaves } from "@/lib/sso-keys";
 import { toast } from "sonner";
 
 const formSchema = z.object({
@@ -117,7 +116,8 @@ export function SistemaExternoDialog({ open, onOpenChange, sistema }: SistemaExt
           jti_enabled: sistema.jti_enabled ?? true,
           ativo: sistema.ativo ?? true,
           public_key: sistema.public_key || "",
-          private_key: sistema.private_key || "",
+          // Segredo nunca vem do banco para a tela: vazio = manter o atual.
+          private_key: "",
         });
       } else {
         form.reset({
@@ -166,18 +166,6 @@ export function SistemaExternoDialog({ open, onOpenChange, sistema }: SistemaExt
 
   const onSubmit: SubmitHandler<FormValues> = (values) => {
     mutation.mutate(values);
-  };
-
-  const handleGenerateKeys = async () => {
-    const toastId = toast.loading("Gerando novo par de chaves RSA...");
-    try {
-      const chaves = await gerarParDeChaves();
-      form.setValue("public_key", chaves.publicKeyPem);
-      form.setValue("private_key", chaves.privateKeyPem);
-      toast.success("Chaves geradas!", { id: toastId });
-    } catch (error: any) {
-      toast.error("Erro: " + error.message, { id: toastId });
-    }
   };
 
   return (
@@ -373,12 +361,11 @@ export function SistemaExternoDialog({ open, onOpenChange, sistema }: SistemaExt
                 </div>
 
                 <div className="space-y-4">
-                  <div className="space-y-2">
-                    <FormLabel>Chaves RSA (Auditoria SSO)</FormLabel>
-                    <Button type="button" variant="outline" size="sm" onClick={handleGenerateKeys} className="w-full">
-                      Gerar Novo Par de Chaves
-                    </Button>
-                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    A geração de chaves não é feita nesta tela. Para trocar o
+                    segredo, cole o novo valor abaixo; deixe em branco para
+                    manter o segredo atual (ele nunca é exibido).
+                  </p>
                   <FormField
                     control={form.control}
                     name="public_key"
@@ -397,7 +384,7 @@ export function SistemaExternoDialog({ open, onOpenChange, sistema }: SistemaExt
                     name="private_key"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs">Chave Privada (Secret)</FormLabel>
+                        <FormLabel className="text-xs">Novo segredo / chave privada (vazio = manter atual)</FormLabel>
                         <FormControl>
                           <Textarea {...field} className="font-mono text-[10px]" rows={4} />
                         </FormControl>

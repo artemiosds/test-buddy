@@ -1,15 +1,10 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { FrequenciasContratadosPage } from "@/components/frequencias/frequencias-contratados-page";
-import { z } from "zod";
+import { frequencyWorkspaceSearchSchema } from "@/lib/frequency-workspace";
 
-const SearchSchema = z.object({
-  competenciaId: z.string().uuid().optional(),
-  unidadeId: z.string().uuid().optional(),
-  setorId: z.string().uuid().optional(),
-});
+const SearchSchema = frequencyWorkspaceSearchSchema;
 
-export const Route = createFileRoute("/_authenticated/frequencia/contratados")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/frequencia/contratados")({ 
   head: () => ({ meta: [
     { title: "Folha de Contratados | Gestão Saúde Oriximiná" },
     { name: "description", content: "Frequência e folha dos profissionais contratados da SMS Oriximiná." },

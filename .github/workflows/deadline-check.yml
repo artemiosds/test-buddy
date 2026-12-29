@@ -1,8 +1,10 @@
 name: Verificar prazos de competências
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
+  # Desativado em 27 de dezembro de 2026 por consumo de cota do GitHub Actions.
+  # Para reativar, descomente o bloco schedule abaixo.
+  # schedule:
+  #   - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:

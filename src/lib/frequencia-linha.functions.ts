@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, ensurePermission } from "./authz.server";
+import { ehExclusaoAdministrativa } from "./frequencia-exclusoes";
 
 const Schema = z.object({
   competencia_id: z.string().uuid(),
@@ -106,6 +107,19 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
         cu = ins as any;
       }
 
+      const { data: folhasIrmas, error: irmasErr } = await supabase.from("frequencias")
+        .select("id").eq("competencia_unidade_id", (cu as any).id)
+        .eq("tipo", "efetivos").is("deleted_at", null);
+      if (irmasErr) throw new Error(irmasErr.message);
+      const idsFolhas = (folhasIrmas ?? []).map((row: any) => row.id as string);
+      if (idsFolhas.length) {
+        const { data: exclusaoAdmin, error: exclusaoErr } = await supabase.from("frequencia_profissional")
+          .select("id").in("frequencia_id", idsFolhas).eq("profissional_id", data.profissional_id)
+          .not("deleted_at", "is", null).contains("detalhes", { exclusao_administrativa_competencia: true }).limit(1);
+        if (exclusaoErr) throw new Error(exclusaoErr.message);
+        if ((exclusaoAdmin ?? []).length) throw new Error("Este profissional foi retirado administrativamente desta competência. O Master precisa restaurar o lançamento antes de anexar ou criar uma linha.");
+      }
+
       let { data: freq, error: fErr } = await supabase
         .from("frequencias")
         .select("id")
@@ -131,11 +145,14 @@ export const garantirLinhaFolha = createServerFn({ method: "POST" })
 
       const { data: existenteEf, error: exEfErr } = await supabase
         .from("frequencia_profissional")
-        .select("id")
+        .select("id, deleted_at, detalhes")
         .eq("frequencia_id", (freq as any).id)
         .eq("profissional_id", data.profissional_id)
         .maybeSingle();
       if (exEfErr) throw new Error(exEfErr.message);
+      if (existenteEf && ehExclusaoAdministrativa((existenteEf as any).detalhes)) {
+        throw new Error("Este profissional foi retirado administrativamente desta competência. O Master precisa restaurar o lançamento antes de anexar ou criar uma linha.");
+      }
       if (existenteEf) return { id: (existenteEf as any).id as string };
 
       // Usamos upsert para evitar erro de concorrência/duplicidade na tabela frequencia_profissional

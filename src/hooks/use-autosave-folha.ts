@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
+export type AutosaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 
 type Options = {
   /** Só agenda/executa quando true (folha editável). */
@@ -51,8 +51,8 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * Chamadas concorrentes aguardam a MESMA promise.
    */
   const drain = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
     if (processingRef.current) return processingRef.current;
+    if (!enabledRef.current) return !pendingRef.current;
     if (!pendingRef.current) return true;
 
     const work = (async () => {
@@ -78,6 +78,12 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
         }
       }
 
+      // A permissão pode mudar enquanto a requisição está em voo. Não
+      // sinaliza fila concluída se ainda há edições que não puderam ser salvas.
+      if (pendingRef.current) {
+        setStatus("error");
+        return false;
+      }
       setStatus("saved");
       return true;
     })();
@@ -93,6 +99,7 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
   const schedule = useCallback(() => {
     if (!enabledRef.current) return;
     pendingRef.current = true;
+    if (!processingRef.current) setStatus("pending");
     clearTimer();
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
@@ -106,7 +113,7 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * processada logo depois, sem concorrência.
    */
   const saveNow = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
+    if (!enabledRef.current) return !pendingRef.current && !processingRef.current;
     clearTimer();
     pendingRef.current = true;
     if (processingRef.current) return processingRef.current;
@@ -119,9 +126,9 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
    * Não cria rodada extra quando uma gravação já está em andamento.
    */
   const flush = useCallback(async (): Promise<boolean> => {
-    if (!enabledRef.current) return true;
     clearTimer();
     if (processingRef.current) return processingRef.current;
+    if (!enabledRef.current) return !pendingRef.current;
     if (!pendingRef.current) return true;
     return drain();
   }, [clearTimer, drain]);
@@ -148,6 +155,12 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
   );
 
   useEffect(() => () => clearTimer(), [clearTimer]);
+
+  useEffect(() => {
+    const online = () => { if (enabledRef.current && pendingRef.current) void drain(); };
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, [drain]);
 
   return { status, schedule, saveNow, flush, retry, discardPending, hasPending };
 }

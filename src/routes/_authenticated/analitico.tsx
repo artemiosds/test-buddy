@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -25,7 +24,7 @@ import { PermissionGate } from "@/components/permission-gate";
 import { DashboardAvisosWidget } from "@/components/dashboard/DashboardAvisosWidget";
 import { useFrequencyRealtime } from "@/lib/realtime/frequency-realtime";
 
-export const Route = createFileRoute("/_authenticated/analitico")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/analitico")({ 
   component: DashboardAnalitico,
 });
 
@@ -165,7 +164,7 @@ function DashboardAnalitico() {
           <div>
             <h1 className="text-2xl font-semibold flex items-center gap-2">
               <BarChart3 className="h-6 w-6 text-primary" />
-              Dashboard Analítico
+              Indicadores da Secretaria
             </h1>
             <p className="text-sm text-muted-foreground">
               Evolução mensal, distribuição e indicadores da Secretaria Municipal de Saúde.

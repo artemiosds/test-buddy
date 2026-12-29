@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -29,17 +28,21 @@ import {
 import { useCurrentUser } from "@/hooks/use-permissions";
 import type { Database } from "@/integrations/supabase/types";
 import { EmptyState } from "@/components/shared";
+import { KpiCard } from "@/components/shared/KpiCard";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { useConfirm } from "@/components/shared/ConfirmDialog";
 import { FilterBar } from "@/components/shared/FilterBar";
 import { downloadXlsx } from "@/lib/xlsx-export";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
+import { avisoExportacaoParcial } from "@/lib/exportacao-relatorio";
 
 type Tipo = Database["public"]["Enums"]["tipo_notificacao"];
 type Prioridade = Database["public"]["Enums"]["prioridade_notificacao"];
 
 export const Route = createFileRoute("/_authenticated/notificacoes")({
-  errorComponent: ErrorComponent,
+  
   component: NotificacoesPage,
 });
 
@@ -123,6 +126,7 @@ function abrirLink(navigate: ReturnType<typeof useNavigate>, link: string) {
 }
 
 function NotificacoesPage() {
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { data: userCtx } = useCurrentUser();
@@ -141,7 +145,7 @@ function NotificacoesPage() {
 
   const queryKey = ["notificacoes", userCtx?.id, filtro, prioridade, periodo, busca, page];
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: async () => {
       if (!userCtx?.id) return { rows: [] as NotifRow[], total: 0 };
@@ -151,6 +155,7 @@ function NotificacoesPage() {
           count: "exact",
         })
         .eq("usuario_id", userCtx.id)
+        .is("arquivada_em" as never, null)
         .order("created_at", { ascending: false })
         .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
 
@@ -162,7 +167,9 @@ function NotificacoesPage() {
         desde.setDate(desde.getDate() - Number(periodo));
         q = q.gte("created_at", desde.toISOString());
       }
-      const termo = busca.trim();
+      // Escapa curingas do ilike e separadores do or(): buscar "%" ou ","
+      // nao pode virar filtro amplo nem quebrar a consulta.
+      const termo = busca.trim().replace(/[%_,()\\]/g, " ").replace(/\s+/g, " ").trim();
       if (termo) q = q.or(`titulo.ilike.%${termo}%,mensagem.ilike.%${termo}%`);
 
       const { data: rows, count, error } = await q;
@@ -176,7 +183,7 @@ function NotificacoesPage() {
   const total = data?.total ?? 0;
 
   // Contador global de não lidas (independente dos filtros da tela).
-  const { data: naoLidasTotal = 0 } = useQuery({
+  const { data: naoLidasTotal, isLoading: naoLidasLoading, isError: naoLidasError } = useQuery({
     queryKey: ["notificacoes-nao-lidas-total", userCtx?.id],
     enabled: !!userCtx?.id,
     queryFn: async () => {
@@ -184,9 +191,35 @@ function NotificacoesPage() {
         .from("notificacoes")
         .select("id", { count: "exact", head: true })
         .eq("usuario_id", userCtx!.id)
+        .is("arquivada_em" as never, null)
         .eq("lida", false);
       if (error) throw error;
       return count ?? 0;
+    },
+  });
+
+  // Contagens dos cards (independentes dos filtros da lista).
+  const { data: contagens, isLoading: contagensLoading, isError: contagensError } = useQuery({
+    queryKey: ["notificacoes-contagens", userCtx?.id],
+    enabled: !!userCtx?.id,
+    queryFn: async () => {
+      const base = () =>
+        supabase
+          .from("notificacoes")
+          .select("id", { count: "exact", head: true })
+          .eq("usuario_id", userCtx!.id)
+          .is("arquivada_em" as never, null);
+      const [todas, pendencias, aprovacoes] = await Promise.all([
+        base(),
+        base().eq("tipo", "pendencia"),
+        base().eq("tipo", "aprovacao"),
+      ]);
+      for (const r of [todas, pendencias, aprovacoes]) if (r.error) throw r.error;
+      return {
+        todas: todas.count ?? 0,
+        pendencias: pendencias.count ?? 0,
+        aprovacoes: aprovacoes.count ?? 0,
+      };
     },
   });
 
@@ -206,6 +239,7 @@ function NotificacoesPage() {
         () => {
           void qc.invalidateQueries({ queryKey: ["notificacoes"] });
           void qc.invalidateQueries({ queryKey: ["notificacoes-nao-lidas-total"] });
+          void qc.invalidateQueries({ queryKey: ["notificacoes-contagens"] });
         },
       )
       .subscribe();
@@ -218,6 +252,7 @@ function NotificacoesPage() {
     void qc.invalidateQueries({ queryKey: ["notificacoes"] });
     void qc.invalidateQueries({ queryKey: ["notificacoes-nao-lidas-total"] });
     void qc.invalidateQueries({ queryKey: ["notificacoes-unread"] });
+    void qc.invalidateQueries({ queryKey: ["notificacoes-contagens"] });
   }
 
   const marcarLida = useMutation({
@@ -249,6 +284,7 @@ function NotificacoesPage() {
         .from("notificacoes")
         .update({ lida: true, lida_em: new Date().toISOString() })
         .eq("usuario_id", userCtx.id)
+        .is("arquivada_em" as never, null)
         .eq("lida", false);
       if (error) throw error;
     },
@@ -275,13 +311,19 @@ function NotificacoesPage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  // Arquivar (soft-delete): a prova do aviso fica no banco; some da caixa.
+  // Marca como lida junto para o sino nao contar arquivada como pendente.
   const excluir = useMutation({
     mutationFn: async (ids: string[]) => {
-      const { error } = await supabase.from("notificacoes").delete().in("id", ids);
+      const agora = new Date().toISOString();
+      const { error } = await supabase
+        .from("notificacoes")
+        .update({ arquivada_em: agora, lida: true, lida_em: agora } as never)
+        .in("id", ids);
       if (error) throw error;
     },
     onSuccess: (_d, ids) => {
-      toast.success(ids.length > 1 ? `${ids.length} notificações excluídas.` : "Notificação excluída.");
+      toast.success(ids.length > 1 ? `${ids.length} notificações arquivadas.` : "Notificação arquivada.");
       setSelecionados([]);
       invalidar();
     },
@@ -302,6 +344,7 @@ function NotificacoesPage() {
   );
 
   function exportarExcel() {
+    if (!guardExportacao()) return;
     if (!notifs.length) {
       toast.error("Nada para exportar com os filtros atuais.");
       return;
@@ -324,6 +367,8 @@ function NotificacoesPage() {
       ],
       { sheetName: "Notificações", titulo: "Notificações do usuário" },
     );
+    const aviso = avisoExportacaoParcial({ exportados: notifs.length, total });
+    if (aviso) toast.warning(aviso);
   }
 
   const totalPaginas = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -337,11 +382,17 @@ function NotificacoesPage() {
             <BellRing className="h-6 w-6 text-primary" /> Notificações
           </h1>
           <p className="text-sm text-muted-foreground">
-            {naoLidasTotal > 0 ? `${naoLidasTotal} não lida(s)` : "Você está em dia."}
+            {naoLidasLoading
+              ? "Carregando suas notificações…"
+              : naoLidasError || naoLidasTotal === undefined
+                ? "Não foi possível conferir as não lidas."
+                : naoLidasTotal > 0
+                  ? `${naoLidasTotal} não lida(s)`
+                  : "Você está em dia."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={exportarExcel} disabled={!notifs.length}>
+          <Button variant="outline" size="sm" onClick={exportarExcel} disabled={!canExport || !notifs.length} title={tituloSemPermissao ?? avisoExportacaoParcial({ exportados: notifs.length, total }) ?? undefined}>
             <FileSpreadsheet className="mr-1 h-4 w-4" /> Excel
           </Button>
           <BotaoRelatorioAbnt
@@ -358,7 +409,7 @@ function NotificacoesPage() {
                 kpis: [
                   { label: "Registros nesta página", valor: notifs.length },
                   { label: "Total no filtro", valor: total },
-                  { label: "Não lidas (geral)", valor: naoLidasTotal },
+                  { label: "Não lidas (geral)", valor: naoLidasTotal ?? "—" },
                 ],
                 blocos: [
                   {
@@ -381,11 +432,16 @@ function NotificacoesPage() {
               })
             }
           />
+          {avisoExportacaoParcial({ exportados: notifs.length, total }) && (
+            <span className="text-xs text-muted-foreground">
+              {avisoExportacaoParcial({ exportados: notifs.length, total })}
+            </span>
+          )}
           <Button
             variant="outline"
             size="sm"
             onClick={() => marcarTodasLidas.mutate()}
-            disabled={marcarTodasLidas.isPending || naoLidasTotal === 0}
+            disabled={marcarTodasLidas.isPending || !naoLidasTotal}
           >
             <CheckCheck className="mr-1 h-4 w-4" /> Marcar todas
           </Button>
@@ -465,15 +521,16 @@ function NotificacoesPage() {
             onClick={() => {
               void (async () => {
                 const ok = await askConfirm({
-                  title: `Excluir ${selecionados.length} notificação(ões)?`,
+                  title: `Arquivar ${selecionados.length} notificação(ões)?`,
+                  description: "Elas saem da sua caixa, mas o registro do aviso é preservado.",
                   tone: "destructive",
-                  confirmLabel: "Excluir",
+                  confirmLabel: "Arquivar",
                 });
                 if (ok) excluir.mutate(selecionados);
               })();
             }}
           >
-            <Trash2 className="mr-1 h-4 w-4 text-destructive" /> Excluir
+            <Trash2 className="mr-1 h-4 w-4 text-destructive" /> Arquivar
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setSelecionados([])}>
             Limpar seleção
@@ -481,9 +538,17 @@ function NotificacoesPage() {
         </div>
       )}
 
+      <section aria-label="Resumo das notificações" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard label="Não lidas" value={naoLidasLoading || naoLidasError ? "—" : (naoLidasTotal ?? "—")} loading={naoLidasLoading} hint="Toque para filtrar" onClick={() => setFiltro("nao_lidas")} pressed={filtro === "nao_lidas"} />
+        <KpiCard label="Pendências" value={contagensLoading || contagensError ? "—" : (contagens?.pendencias ?? "—")} loading={contagensLoading} hint="Toque para filtrar" onClick={() => setFiltro("pendencia")} pressed={filtro === "pendencia"} />
+        <KpiCard label="Aprovações" value={contagensLoading || contagensError ? "—" : (contagens?.aprovacoes ?? "—")} loading={contagensLoading} hint="Toque para filtrar" onClick={() => setFiltro("aprovacao")} pressed={filtro === "aprovacao"} />
+        <KpiCard label="Todas" value={contagensLoading || contagensError ? "—" : (contagens?.todas ?? "—")} loading={contagensLoading} hint="Toque para ver todas" onClick={() => setFiltro("todas")} pressed={filtro === "todas"} />
+      </section>
+
+      <QueryFeedback error={isError} onRetry={refetch} label="as notificações" />
       <div className="overflow-hidden rounded-lg border bg-card">
         {isLoading && <div className="p-8 text-center text-muted-foreground">Carregando...</div>}
-        {!isLoading && !notifs.length && (
+        {!isLoading && !isError && !notifs.length && (
           <div className="p-6">
             <EmptyState
               icon={<Bell className="h-8 w-8" />}
@@ -571,9 +636,10 @@ function NotificacoesPage() {
                     onClick={() => {
                       void (async () => {
                         const ok = await askConfirm({
-                          title: "Excluir esta notificação?",
+                          title: "Arquivar esta notificação?",
+                          description: "Ela sai da sua caixa, mas o registro do aviso é preservado.",
                           tone: "destructive",
-                          confirmLabel: "Excluir",
+                          confirmLabel: "Arquivar",
                         });
                         if (ok) excluir.mutate([n.id]);
                       })();

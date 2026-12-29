@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -27,6 +26,7 @@ import {
 import { KpiCard } from "@/components/shared";
 import { PermissionGate } from "@/components/permission-gate";
 import { formatNumber } from "@/lib/formatters";
+import { cpfVisivel, nivelPrivacidade } from "@/lib/lgpd";
 import { loadPdfKit, loadXlsxKit } from "@/lib/lazy-exports";
 import { toast } from "sonner";
 import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
@@ -49,8 +49,24 @@ import {
   Area,
 } from "recharts";
 import { finalizarPdf } from "@/lib/pdf-pipeline";
+import {
+  BotaoCompararMesAnterior,
+  PainelComparativoMesAnterior,
+} from "@/components/relatorios/comparativo-mes-anterior";
+import {
+  competenciaAnteriorDe,
+  formatarValorComparativo,
+  formatarVariacaoPct,
+  linhasExportacaoComparativo,
+  parseCompetencia,
+  rotuloCompetencia,
+} from "@/lib/comparativo-relatorios";
+import {
+  compararPisoMesAnterior,
+  rotuloProfissionalPiso,
+} from "@/lib/comparativo-piso-folha";
 
-export const Route = createFileRoute("/_authenticated/relatorios-piso")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-piso")({ 
   component: RelatorioPisoPage,
 });
 
@@ -123,14 +139,18 @@ function RelatorioPisoPage() {
   const { has, isLoading: permLoading } = usePermissions();
   const { data: me } = useCurrentUser();
   const isMaster = !!me?.is_master;
-  const canView = isMaster || has("relatorio.visualizar") || has("piso.visualizar");
-  const canExport = isMaster || has("relatorio.exportar") || has("piso.visualizar");
+  // Dado salarial do Piso: relatorio.visualizar NÃO basta (CONSULTA/ADMINISTRATIVO
+  // liam CPF e valores). Exige piso.visualizar ou profissional.dados_salariais.
+  const canView = isMaster || has("piso.visualizar") || has("profissional.dados_salariais");
+  const canExport = isMaster || has("relatorio.exportar");
+  const nivel = nivelPrivacidade({ isMaster, has });
 
   const [competencia, setCompetencia] = useState<string>("__latest__");
   const [vinculo, setVinculo] = useState<string>("all");
   const [cargo, setCargo] = useState<string>("all");
   const [unidade, setUnidade] = useState<string>("all");
   const [busca, setBusca] = useState<string>("");
+  const [compararAtivo, setCompararAtivo] = useState(false);
 
   // Base dataset (últimas 12 competências mais recentes, até 20k linhas)
   const { data: base, isLoading } = useQuery({
@@ -203,6 +223,54 @@ function RelatorioPisoPage() {
     () => filtered.filter((r) => r.competencia === competenciaAnterior),
     [filtered, competenciaAnterior],
   );
+
+  // Comparativo com o mês anterior (calendário, não "competência anterior
+  // existente"): usa a base já carregada sob a mesma trava salarial e os
+  // mesmos filtros. Competência anterior sem importação na base é
+  // declarada "sem base" — nunca tratada como zero.
+  const comparativo = useMemo(() => {
+    if (!compararAtivo || !competenciaAtual) return null;
+    const atual = parseCompetencia(competenciaAtual);
+    if (!atual) return null;
+    const anterior = competenciaAnteriorDe(atual.mes, atual.ano);
+    const competenciaAnteriorStr = competencias.find((c) => {
+      const parsed = parseCompetencia(c);
+      return parsed?.mes === anterior.mes && parsed?.ano === anterior.ano;
+    });
+    const rotuloAtual = rotuloCompetencia(atual.mes, atual.ano);
+    const rotuloAnterior = rotuloCompetencia(anterior.mes, anterior.ano);
+    const linhasAnteriores = competenciaAnteriorStr
+      ? filtered.filter((r) => r.competencia === competenciaAnteriorStr)
+      : null;
+    return {
+      rotuloAtual,
+      rotuloAnterior,
+      semBase: linhasAnteriores === null,
+      resultado: compararPisoMesAnterior(atualRows, linhasAnteriores),
+    };
+  }, [compararAtivo, competenciaAtual, competencias, filtered, atualRows]);
+
+  const listasComparativo = comparativo?.resultado.conjuntos.temAnterior
+    ? [
+        {
+          titulo: "Entraram",
+          itens: comparativo.resultado.conjuntos.entraram.map(rotuloProfissionalPiso),
+          vazio: "Nenhum profissional novo no recorte.",
+        },
+        {
+          titulo: "Saíram",
+          itens: comparativo.resultado.conjuntos.sairam.map(rotuloProfissionalPiso),
+          vazio: "Nenhum profissional saiu do recorte.",
+        },
+        {
+          titulo: "Mudaram de valor ou unidade",
+          itens: comparativo.resultado.conjuntos.mudaram.map((m) =>
+            rotuloProfissionalPiso(m.atual!),
+          ),
+          vazio: "Nenhuma mudança de valor ou unidade.",
+        },
+      ]
+    : undefined;
 
   // KPIs
   function trendOf(a: number, b: number | null | undefined) {
@@ -367,7 +435,7 @@ function RelatorioPisoPage() {
     return atualRows.map((r) => ({
       Competência: fmtCompetencia(r.competencia),
       Nome: r.nome ?? "",
-      CPF: r.cpf ?? "",
+      CPF: cpfVisivel(r.cpf, nivel),
       Matrícula: r.matricula ?? "",
       Cargo: r.cargo ?? "",
       Vínculo: r.vinculo ?? "",
@@ -388,10 +456,35 @@ function RelatorioPisoPage() {
   }
 
   function exportarCSV() {
+    if (!canExport) return toast.error("Você não tem permissão para exportar relatórios.");
     const data = tabularExport();
     if (!data.length) return toast.error("Nada para exportar.");
     const header = Object.keys(data[0]);
-    const csv = [header, ...data.map((d) => header.map((h) => (d as Record<string, unknown>)[h]))]
+    const linhasCsv: unknown[][] = [
+      header,
+      ...data.map((d) => header.map((h) => (d as Record<string, unknown>)[h])),
+    ];
+    // Comparativo ativo vai junto, sob a mesma trava de exportação;
+    // listas só com nome + unidade (sem CPF, sem valor individual).
+    if (comparativo) {
+      linhasCsv.push([]);
+      linhasCsv.push([
+        `Comparativo com o mês anterior — ${comparativo.rotuloAtual} x ${comparativo.rotuloAnterior}${comparativo.semBase ? " (sem base: mês anterior sem importação do Piso)" : ""}`,
+      ]);
+      for (const linha of linhasExportacaoComparativo(
+        comparativo.resultado.linhas,
+        comparativo.rotuloAtual,
+        comparativo.rotuloAnterior,
+      )) {
+        linhasCsv.push(Object.values(linha));
+      }
+      for (const lista of listasComparativo ?? []) {
+        linhasCsv.push([]);
+        linhasCsv.push([`${lista.titulo} (${lista.itens.length})`]);
+        for (const item of lista.itens) linhasCsv.push([item]);
+      }
+    }
+    const csv = linhasCsv
       .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";"))
       .join("\n");
     const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
@@ -405,6 +498,7 @@ function RelatorioPisoPage() {
   }
 
   async function exportarXLSX() {
+    if (!canExport) return toast.error("Você não tem permissão para exportar relatórios.");
     const data = tabularExport();
     if (!data.length) return toast.error("Nada para exportar.");
     const { XLSX } = await loadXlsxKit();
@@ -458,11 +552,37 @@ function RelatorioPisoPage() {
       "Top unidades",
     );
 
+    if (comparativo) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          linhasExportacaoComparativo(
+            comparativo.resultado.linhas,
+            comparativo.rotuloAtual,
+            comparativo.rotuloAnterior,
+          ),
+        ),
+        "Comparativo mês anterior",
+      );
+      if (listasComparativo) {
+        XLSX.utils.book_append_sheet(
+          wb,
+          XLSX.utils.json_to_sheet(
+            listasComparativo.flatMap((lista) =>
+              lista.itens.map((item) => ({ Lista: lista.titulo, Profissional: item })),
+            ),
+          ),
+          "Entraram saíram mudaram",
+        );
+      }
+    }
+
     XLSX.writeFile(wb, `piso_enfermagem_${competenciaAtual ?? "todas"}.xlsx`);
     toast.success("Excel exportado.");
   }
 
   async function exportarPDF() {
+    if (!canExport) return toast.error("Você não tem permissão para exportar relatórios.");
     if (!atualRows.length) return toast.error("Nada para exportar.");
     const {
       jsPDF,
@@ -524,6 +644,45 @@ function RelatorioPisoPage() {
       headStyles: { fillColor: [30, 64, 175] },
     });
 
+    if (comparativo) {
+      const conjuntos = comparativo.resultado.conjuntos;
+      autoTable(doc, {
+        head: [
+          [
+            `Comparativo com o mês anterior — ${comparativo.rotuloAtual} x ${comparativo.rotuloAnterior}${comparativo.semBase ? " (sem base)" : ""}`,
+            comparativo.rotuloAtual,
+            comparativo.rotuloAnterior,
+            "Diferença",
+            "Variação",
+          ],
+        ],
+        body: [
+          ...comparativo.resultado.linhas.map((l) => [
+            l.rotulo,
+            formatarValorComparativo(l.atual, l.formato),
+            l.anterior === null ? "sem base" : formatarValorComparativo(l.anterior, l.formato),
+            l.diferenca === null
+              ? "—"
+              : `${l.diferenca > 0 ? "+" : l.diferenca < 0 ? "−" : ""}${formatarValorComparativo(Math.abs(l.diferenca), l.formato)}`,
+            formatarVariacaoPct(l.variacaoPct),
+          ]),
+          ...(conjuntos.temAnterior
+            ? [
+                [
+                  `Entraram ${conjuntos.entraram.length} · Saíram ${conjuntos.sairam.length} · Mudaram de valor ou unidade ${conjuntos.mudaram.length} · Sem mudança ${conjuntos.semMudanca} (listas no Excel/CSV)`,
+                  "",
+                  "",
+                  "",
+                  "",
+                ],
+              ]
+            : []),
+        ],
+        styles: { fontSize: 9 },
+        headStyles: { fillColor: [30, 64, 175] },
+      });
+    }
+
     const assin = await resolverAssinaturasDocumento("piso");
 
     await finalizarPdf(doc, {
@@ -548,7 +707,7 @@ function RelatorioPisoPage() {
   }
 
   return (
-    <PermissionGate anyOf={["relatorio.visualizar", "piso.visualizar"]}>
+    <PermissionGate anyOf={["piso.visualizar", "profissional.dados_salariais"]}>
       <div className="space-y-6">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -562,6 +721,11 @@ function RelatorioPisoPage() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <BotaoCompararMesAnterior
+              ativo={compararAtivo}
+              onToggle={() => setCompararAtivo((v) => !v)}
+              disabled={isLoading || !competenciaAtual || !parseCompetencia(competenciaAtual)}
+            />
             <Button
               variant="outline"
               onClick={exportarCSV}
@@ -726,6 +890,21 @@ function RelatorioPisoPage() {
             value={brl(kpi.ticketMedio)}
           />
         </div>
+
+        {comparativo ? (
+          <PainelComparativoMesAnterior
+            titulo="Comparativo com o mês anterior — Piso"
+            rotuloAtual={comparativo.rotuloAtual}
+            rotuloAnterior={comparativo.rotuloAnterior}
+            linhas={comparativo.resultado.linhas}
+            listas={listasComparativo}
+            aviso={
+              comparativo.semBase
+                ? `Sem base: ${comparativo.rotuloAnterior} sem importação do Piso na base carregada — comparação não calculada (mês anterior ausente não é zero).`
+                : "Mesmos filtros do relatório nas duas competências. Valores só agregados; listas com nome e unidade, sem CPF e sem valor individual."
+            }
+          />
+        ) : null}
 
         {/* Evolução mensal */}
         <Card>
@@ -1019,7 +1198,7 @@ function RelatorioPisoPage() {
                   {pageRows.map((r) => (
                     <tr key={r.id} className="border-t">
                       <td className="px-3 py-2">{r.nome ?? "—"}</td>
-                      <td className="px-3 py-2 tabular-nums">{r.cpf ?? "—"}</td>
+                      <td className="px-3 py-2 tabular-nums">{cpfVisivel(r.cpf, nivel)}</td>
                       <td className="px-3 py-2">{r.cargo ?? "—"}</td>
                       <td className="px-3 py-2">{r.vinculo ?? "—"}</td>
                       <td className="px-3 py-2">{r.unidade ?? "—"}</td>

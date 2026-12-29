@@ -1,10 +1,10 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useCurrentUser } from "@/hooks/use-permissions";
+import { PermissionGate } from "@/components/permission-gate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -39,7 +39,7 @@ import {
 
 } from "@/lib/users-admin.functions";
 
-export const Route = createFileRoute("/_authenticated/usuarios")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/usuarios")({ 
   component: UsuariosPage,
 });
 
@@ -59,11 +59,23 @@ const STATUS_OPTS = ["ativo", "pendente", "inativo", "bloqueado"] as const;
 function UsuariosPage() {
   const location = useLocation();
 
-  if (location.pathname !== "/usuarios") {
-    return <Outlet />;
-  }
-
-  return <UsuariosList />;
+  // Trava de leitura igual ao menu (usuario.visualizar; quem gerencia
+  // também lê). O conteúdo — e suas consultas — só monta com a permissão,
+  // valendo para a lista e para o detalhe (/usuarios/$id).
+  return (
+    <PermissionGate anyOf={["usuario.visualizar", "usuario.gerenciar"]}
+      fallback={
+        <div className="p-6">
+          <h1 className="text-xl font-semibold mb-2">Acesso negado</h1>
+          <p className="text-muted-foreground">
+            Você não tem permissão para visualizar usuários e permissões.
+          </p>
+        </div>
+      }
+    >
+      {location.pathname !== "/usuarios" ? <Outlet /> : <UsuariosList />}
+    </PermissionGate>
+  );
 }
 
 function UsuariosList() {

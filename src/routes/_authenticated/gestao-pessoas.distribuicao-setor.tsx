@@ -1,12 +1,15 @@
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
-import { Network, Users, AlertTriangle, CheckCircle2, Building2, Layers, ArrowRight, UserCog, Info } from "lucide-react";
-import { useState, useMemo } from "react";
+import { Network, Users, AlertTriangle, CheckCircle2, Building2, Layers, ArrowRight, Info } from "lucide-react";
+import { useMemo } from "react";
 
 import { useAnalytics } from "@/hooks/use-analytics";
 import { EmptyState, KpiCard, PageHeader, FilterBar, DataTable, type DataTableColumn } from "@/components/shared";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { normalizeDistribuicaoSetorTab } from "@/lib/distribuicao-setor-presentation";
 import { PermissionGate } from "@/components/permission-gate";
+import { derivarSituacao } from "@/lib/situacao-funcional";
+import { ehAtivo } from "@/lib/kpis-forca-trabalho";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
 
@@ -18,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { z } from "zod";
+import { Button } from "@/components/ui/button";
 
 const searchSchema = z.object({
   unidadeId: z.string().optional().catch(undefined),
@@ -25,7 +29,7 @@ const searchSchema = z.object({
 });
 
 export const Route = createFileRoute("/_authenticated/gestao-pessoas/distribuicao-setor")({
-  errorComponent: ErrorComponent,
+  
   validateSearch: (search) => searchSchema.parse(search),
   head: () => ({
     meta: [
@@ -48,15 +52,29 @@ export const Route = createFileRoute("/_authenticated/gestao-pessoas/distribuica
 });
 
 function DistribuicaoSetor() {
-  const { unidadeId } = Route.useSearch();
+  const { unidadeId, activeTab } = Route.useSearch();
+  const tabSelecionada = normalizeDistribuicaoSetorTab(activeTab);
   const navigate = useNavigate({ from: Route.fullPath });
   const unidadesQ = useUnidadesLookup({ ativasOnly: true });
 
   const a = useAnalytics({ unidadeId });
   const data = a.distribuicaoSetor.data;
   const isLoading = a.distribuicaoSetor.isLoading;
+  const isError = a.distribuicaoSetor.isError;
+  const hasData = Boolean(data);
+  const dadosIndisponiveis = isError && !hasData;
+  const refetchDistribuicao = () => a.distribuicaoSetor.refetch();
+  const formatMetric = (value: number) =>
+    dadosIndisponiveis ? "—" : isLoading ? "…" : value.toLocaleString("pt-BR");
 
-  const rawProfs = data?.raw?.professionals ?? [];
+  // Cobertura e ausência de setor consideram somente vínculos ativos,
+  // respeitando a precedência situação_funcional > status.
+  const rawProfs = useMemo(
+    () => (data?.raw?.professionals ?? []).filter((p: any) =>
+      ehAtivo(derivarSituacao({ id: p.id, status: p.status, situacao_funcional: p.situacao_funcional })),
+    ),
+    [data?.raw?.professionals],
+  );
   const rawSectors = data?.raw?.sectors ?? [];
 
   const summary = useMemo(() => {
@@ -75,16 +93,34 @@ function DistribuicaoSetor() {
 
     const cobertura = profWithUnit > 0 ? (profWithSetor / profWithUnit) * 100 : 0;
 
-    const coberturaPorUnidade = data?.unidades?.map((u: any) => ({
-      id: u.id,
-      unidade: u.nome,
-      sigla: u.sigla,
-      total: u.total,
-      comSetor: u.comSetor,
-      semSetor: u.semSetor,
-      cobertura: u.total > 0 ? (u.comSetor / u.total) * 100 : 0,
-      setoresUtilizados: u.setoresCount
-    })).sort((a: any, b: any) => b.semSetor - a.semSetor) ?? [];
+    const unidadesAtivas = new Map<string, { id: string; nome: string; sigla: string | null; total: number; comSetor: number; semSetor: number; setoresUtilizados: Set<string> }>();
+    for (const p of rawProfs) {
+      const u = p.unidades as { id: string; nome: string; sigla: string | null } | null;
+      if (!u) continue;
+      const atual = unidadesAtivas.get(u.id) ?? {
+        id: u.id, nome: u.nome, sigla: u.sigla, total: 0, comSetor: 0, semSetor: 0, setoresUtilizados: new Set<string>(),
+      };
+      atual.total++;
+      if (p.setor_id) {
+        atual.comSetor++;
+        atual.setoresUtilizados.add(p.setor_id);
+      } else {
+        atual.semSetor++;
+      }
+      unidadesAtivas.set(u.id, atual);
+    }
+    const coberturaPorUnidade = Array.from(unidadesAtivas.values())
+      .map((u) => ({
+        id: u.id,
+        unidade: u.nome,
+        sigla: u.sigla,
+        total: u.total,
+        comSetor: u.comSetor,
+        semSetor: u.semSetor,
+        cobertura: u.total > 0 ? (u.comSetor / u.total) * 100 : 0,
+        setoresUtilizados: u.setoresUtilizados.size,
+      }))
+      .sort((a, b) => b.semSetor - a.semSetor);
 
     const semSetorDetalhado = rawProfs
       .filter((p: any) => !p.setor_id)
@@ -95,7 +131,7 @@ function DistribuicaoSetor() {
         unidade: p.unidades?.nome || "—",
         cargo: p.cargos?.nome || "—",
         funcao: p.funcoes?.nome || "—",
-        situacao: p.situacao_funcional || "Ativo"
+        situacao: p.situacao_funcional || p.status || "Ativo"
       }));
 
     return {
@@ -112,7 +148,7 @@ function DistribuicaoSetor() {
       semSetorDetalhado,
       sectorsInactiveWithProfs
     };
-  }, [data]);
+  }, [data, rawProfs, rawSectors]);
 
   const rows = useMemo(() => {
     const sectorStats = new Map();
@@ -199,7 +235,7 @@ function DistribuicaoSetor() {
             search={{ id: r.id }}
             className="flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-800 transition-colors"
           >
-            Regularizar <ArrowRight className="h-3 w-3" />
+            Consultar <ArrowRight className="h-3 w-3" />
           </Link>
         </PermissionGate>
       )
@@ -207,16 +243,17 @@ function DistribuicaoSetor() {
   ];
 
   return (
-    <div className="p-4 md:p-6 space-y-6">
+    <div className="space-y-6 p-3 sm:p-5 lg:p-6">
       <AtalhosGestaoSaude />
       <PageHeader
+        eyebrow="Gestão de Pessoas · Estrutura e lotação"
         title="Distribuição por Setor"
-        description="Análise da setorização da força de trabalho por unidades de saúde."
+        description="Distribuição informativa da força de trabalho por unidade e setor. A ausência de setor não representa irregularidade cadastral."
         actions={
           <BotaoRelatorioAbnt
             label="Imprimir PDF (ABNT)"
             variant="outline"
-            disabled={isLoading}
+            disabled={isLoading || isError}
             relatorio={() =>
               relatorioPainelAbnt({
                 arquivo: "distribuicao-setor",
@@ -301,33 +338,41 @@ function DistribuicaoSetor() {
       />
 
 
-      {/* Setor é agrupamento opcional: ter unidade já basta para o cadastro
-          ser regular. Por isso este bloco é apenas informativo. */}
-      <div className="bg-muted/40 border rounded-lg p-3 flex items-start gap-3 shadow-sm">
-        <Info className="h-5 w-5 text-muted-foreground mt-0.5 shrink-0" />
-        <div className="text-sm flex-1">
-          <p className="font-semibold">Informativo: setorização</p>
-          <p className="text-muted-foreground">
-            Existem <strong>{summary.profWithoutSetor.toLocaleString("pt-BR")} profissionais</strong> com Unidade definida e ainda sem Setor. O Setor é um agrupamento complementar e opcional — esses cadastros seguem regulares.
-          </p>
+      <section aria-labelledby="setor-opcional-heading" className="flex flex-col gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <Info className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 text-sm">
+            <h2 id="setor-opcional-heading" className="font-semibold">Setor é um agrupamento complementar e opcional</h2>
+            <p className="mt-1 text-muted-foreground">
+              {dadosIndisponiveis ? "Não foi possível consultar a quantidade de profissionais sem setor." : isLoading ? "Consultando a quantidade de profissionais sem setor…" : (
+                <>Existem <strong>{formatMetric(summary.profWithoutSetor)} profissionais</strong> com unidade definida e sem setor. Esses cadastros continuam regulares.</>
+              )}
+            </p>
+          </div>
         </div>
-        <Link 
-          to="/gestao-pessoas/distribuicao-setor" 
-          search={{ ...Route.useSearch(), activeTab: 'pendencias' }}
-          className="text-xs border px-3 py-1.5 rounded-md hover:bg-muted transition-colors font-medium self-center"
-        >
-          Ver lista
-        </Link>
-      </div>
+        <Button asChild size="sm" variant="outline" className="shrink-0">
+          <Link
+            to="/gestao-pessoas/distribuicao-setor"
+            search={{ ...Route.useSearch(), activeTab: "pendencias" }}
+          >
+            Consultar lista informativa <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+          </Link>
+        </Button>
+      </section>
 
 
-      <FilterBar>
+      <section aria-labelledby="distribuicao-filtros-heading" className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5">
+        <div className="mb-3">
+          <h2 id="distribuicao-filtros-heading" className="text-sm font-semibold">Filtro da distribuição</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">Escolha uma unidade ou consulte a rede permitida pelo seu perfil.</p>
+        </div>
+        <FilterBar>
         <FilterBar.Field label="Filtrar por Unidade">
           <Select
             value={unidadeId || "__all__"}
             onValueChange={(v) => patchFilter(v === "__all__" ? undefined : v)}
           >
-            <SelectTrigger className="w-[300px]">
+            <SelectTrigger aria-label="Filtrar distribuição por unidade" className="h-10 w-full rounded-xl sm:w-[300px]">
               <SelectValue placeholder="Todas as unidades" />
             </SelectTrigger>
             <SelectContent>
@@ -340,33 +385,46 @@ function DistribuicaoSetor() {
             </SelectContent>
           </Select>
         </FilterBar.Field>
-      </FilterBar>
+        </FilterBar>
+      </section>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-6">
+      <QueryFeedback
+        loading={isLoading}
+        error={isError}
+        onRetry={refetchDistribuicao}
+        label="a distribuição por setor"
+      />
+
+      <section aria-labelledby="distribuicao-kpis-heading" className="space-y-3">
+        <div>
+          <h2 id="distribuicao-kpis-heading" className="text-sm font-semibold">Indicadores de setorização</h2>
+          <p className="text-xs text-muted-foreground">A base considera somente profissionais ativos com unidade definida.</p>
+        </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <KpiCard
           label="Profissionais com Unidade"
-          value={summary.profWithUnit.toLocaleString("pt-BR")}
+          value={formatMetric(summary.profWithUnit)}
           loading={isLoading}
           icon={<Building2 className="h-4 w-4" />}
           description="Base total de profissionais com lotação (A)."
         />
         <KpiCard
           label="Com Setor"
-          value={summary.profWithSetor.toLocaleString("pt-BR")}
+          value={formatMetric(summary.profWithSetor)}
           loading={isLoading}
           icon={<CheckCircle2 className="h-4 w-4 text-green-500" />}
-          description={`${summary.profWithSetor} de ${summary.profWithUnit} possuem setor definido (B).`}
+          description={`${formatMetric(summary.profWithSetor)} de ${formatMetric(summary.profWithUnit)} possuem setor definido (B).`}
         />
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-medium text-muted-foreground flex items-center justify-between">
-              SEM SETOR
+              SEM SETOR (INFORMATIVO)
               <Info className="h-4 w-4 text-muted-foreground" />
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
-              {isLoading ? "..." : summary.profWithoutSetor.toLocaleString("pt-BR")}
+              {formatMetric(summary.profWithoutSetor)}
             </div>
             <p className="text-[10px] text-muted-foreground mt-1">Informativo — setor é opcional (C).</p>
           </CardContent>
@@ -379,14 +437,15 @@ function DistribuicaoSetor() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{isLoading ? "..." : summary.cobertura.toFixed(1)}%</div>
-            <Progress value={summary.cobertura} className="h-1.5 mt-2" />
+            <div className="text-2xl font-bold">{dadosIndisponiveis ? "—" : isLoading ? "…" : `${summary.cobertura.toFixed(1)}%`}</div>
+            {!dadosIndisponiveis && !isLoading && <Progress value={summary.cobertura} className="h-1.5 mt-2" />}
+            {dadosIndisponiveis && <p className="mt-2 text-xs text-muted-foreground">Cobertura indisponível</p>}
             <p className="text-[10px] text-muted-foreground mt-1">Meta de setorização atingida.</p>
           </CardContent>
         </Card>
         <KpiCard
           label="Setores com Profissionais"
-          value={summary.sectorsWithProfCount.toLocaleString("pt-BR")}
+          value={formatMetric(summary.sectorsWithProfCount)}
           loading={isLoading}
           icon={<Layers className="h-4 w-4 text-purple-500" />}
           description="Total de setores ocupados."
@@ -402,15 +461,19 @@ function DistribuicaoSetor() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-2xl font-bold">{isLoading ? "..." : summary.totalSectors.toLocaleString("pt-BR")}</div>
+                  <div className="text-2xl font-bold">{formatMetric(summary.totalSectors)}</div>
                   <p className="text-[10px] text-muted-foreground mt-1">
-                    {summary.sectorsActive} ativos · {summary.sectorsInactive} inativos
+                    {dadosIndisponiveis ? "Estado indisponível" : isLoading ? "Carregando estado…" : `${summary.sectorsActive} ativos · ${summary.sectorsInactive} inativos`}
                   </p>
                 </CardContent>
               </Card>
             </TooltipTrigger>
             <TooltipContent>
-              {summary.sectorsInactiveWithProfs.length > 0 ? (
+              {dadosIndisponiveis ? (
+                <p>Estado dos setores indisponível.</p>
+              ) : isLoading ? (
+                <p>Carregando estado dos setores…</p>
+              ) : summary.sectorsInactiveWithProfs.length > 0 ? (
                 <p className="text-red-600 font-medium">⚠ {summary.sectorsInactiveWithProfs.length} setor(es) inativo(s) com profissionais!</p>
               ) : (
                 <p>Total de setores cadastrados no sistema</p>
@@ -419,51 +482,56 @@ function DistribuicaoSetor() {
           </Tooltip>
         </TooltipProvider>
       </div>
+      </section>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <section aria-label="Resumo da cobertura por unidade" className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Card className="border-l-4 border-l-blue-500">
           <CardContent className="pt-4 flex items-center gap-4">
-            <div className="p-3 bg-blue-100 rounded-full text-blue-600">
+            <div className="rounded-xl bg-blue-100 p-3 text-blue-600">
               <CheckCircle2 className="h-5 w-5" />
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Melhor Cobertura</p>
               <p className="font-bold">
-                {summary.coberturaPorUnidade.find((u: any) => u.cobertura === Math.max(...summary.coberturaPorUnidade.map((x: any) => x.cobertura)))?.unidade || "—"}
+                {dadosIndisponiveis ? "Indisponível" : summary.coberturaPorUnidade.find((u: any) => u.cobertura === Math.max(...summary.coberturaPorUnidade.map((x: any) => x.cobertura)))?.unidade || "—"}
               </p>
             </div>
           </CardContent>
         </Card>
         <Card className="border-l-4 border-l-muted">
           <CardContent className="pt-4 flex items-center gap-4">
-            <div className="p-3 bg-muted rounded-full text-muted-foreground">
+            <div className="rounded-xl bg-muted p-3 text-muted-foreground">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Unidade com Maior Pendência</p>
+              <p className="text-xs text-muted-foreground">Maior quantidade sem setor (informativo)</p>
               <p className="font-bold">
-                {summary.coberturaPorUnidade[0]?.unidade || "—"} ({summary.coberturaPorUnidade[0]?.semSetor || 0} sem setor)
+                {dadosIndisponiveis ? "Indisponível" : isLoading ? "…" : `${summary.coberturaPorUnidade[0]?.unidade || "—"} (${summary.coberturaPorUnidade[0]?.semSetor || 0} sem setor — informativo)`}
               </p>
             </div>
           </CardContent>
         </Card>
-      </div>
+      </section>
 
-      <Tabs defaultValue="distribuicao" className="w-full">
-        <TabsList>
-          <TabsTrigger value="distribuicao">Ranking por Setor</TabsTrigger>
-          <TabsTrigger value="cobertura">Cobertura por Unidade</TabsTrigger>
-          <TabsTrigger value="pendencias">
-            Profissionais sem Setor ({summary.profWithoutSetor})
-          </TabsTrigger>
-          <TabsTrigger value="setores-vazios">Setores Vazios ({summary.emptySectors.length})</TabsTrigger>
-        </TabsList>
+      <Tabs
+        value={tabSelecionada}
+        onValueChange={(value) => navigate({ search: (prev: any) => ({ ...prev, activeTab: value }), replace: true })}
+        className="w-full space-y-3"
+      >
+        <div className="w-full overflow-x-auto pb-1">
+          <TabsList aria-label="Visões da distribuição por setor" className="min-w-max rounded-xl bg-muted/70 p-1">
+            <TabsTrigger value="distribuicao">Ranking por Setor</TabsTrigger>
+            <TabsTrigger value="cobertura">Cobertura por Unidade</TabsTrigger>
+              <TabsTrigger value="pendencias">Sem Setor (informativo · {formatMetric(summary.profWithoutSetor)})</TabsTrigger>
+            <TabsTrigger value="setores-vazios">Setores Vazios ({formatMetric(summary.emptySectors.length)})</TabsTrigger>
+          </TabsList>
+        </div>
         
         <TabsContent value="distribuicao" className="mt-4">
           <Card>
             <CardHeader className="py-3 border-b bg-muted/20">
               <CardTitle className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                Ranking baseado nos {summary.profWithSetor} profissionais com setor
+                Ranking baseado nos {formatMetric(summary.profWithSetor)} profissionais com setor
               </CardTitle>
               <p className="text-xs text-muted-foreground mt-1">
                 Distribuição dos profissionais que possuem setor definido na unidade selecionada.
@@ -472,6 +540,8 @@ function DistribuicaoSetor() {
             <CardContent className="p-0">
               {isLoading ? (
                 <div className="p-8 text-center text-sm text-muted-foreground">Carregando dados...</div>
+              ) : dadosIndisponiveis ? (
+                <div className="p-8 text-center text-sm text-muted-foreground">Dados indisponíveis; use a opção de tentar novamente acima.</div>
               ) : rows.length === 0 ? (
                 <EmptyState
                   className="m-6"
@@ -521,12 +591,9 @@ function DistribuicaoSetor() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <DataTable
-                rows={summary.coberturaPorUnidade}
-                columns={coberturaCols}
-                loading={isLoading}
-                getRowKey={(r) => r.id}
-              />
+              {dadosIndisponiveis ? <p className="p-6 text-sm text-muted-foreground">Cobertura por unidade indisponível.</p> : (
+                <DataTable rows={summary.coberturaPorUnidade} columns={coberturaCols} loading={isLoading} getRowKey={(r) => r.id} />
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -542,17 +609,13 @@ function DistribuicaoSetor() {
               </div>
               <div className="px-2 py-1 bg-muted rounded text-[10px] text-muted-foreground border flex items-center gap-1">
                 <Info className="h-3 w-3" />
-                Diagnóstico: A ({summary.profWithUnit}) = B ({summary.profWithSetor}) + C ({summary.profWithoutSetor})
+                Diagnóstico: A ({formatMetric(summary.profWithUnit)}) = B ({formatMetric(summary.profWithSetor)}) + C ({formatMetric(summary.profWithoutSetor)})
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              <DataTable
-                rows={summary.semSetorDetalhado}
-                columns={semSetorCols}
-                loading={isLoading}
-                emptyTitle="Nenhuma pendência encontrada"
-                getRowKey={(r) => r.id}
-              />
+              {dadosIndisponiveis ? <p className="p-6 text-sm text-muted-foreground">Lista informativa indisponível.</p> : (
+                <DataTable rows={summary.semSetorDetalhado} columns={semSetorCols} loading={isLoading} emptyTitle="Nenhum profissional sem setor nesta visão" getRowKey={(r) => r.id} />
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -565,7 +628,9 @@ function DistribuicaoSetor() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4">
-              {summary.emptySectors.length === 0 ? (
+              {dadosIndisponiveis ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">Lista de setores indisponível.</p>
+              ) : summary.emptySectors.length === 0 ? (
                 <div className="text-sm text-center text-muted-foreground py-8">Todos os setores possuem pelo menos um profissional.</div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -583,8 +648,10 @@ function DistribuicaoSetor() {
         </TabsContent>
       </Tabs>
       
-      <div className="text-[10px] text-muted-foreground text-center border-t pt-4">
-        Regra de Consistência: {summary.profWithUnit} (Total com Unidade) = {summary.profWithSetor} (Com Setor) + {summary.profWithoutSetor} (Sem Setor)
+      <div role="status" aria-live="polite" className="rounded-xl border border-border/70 bg-muted/20 px-4 py-3 text-center text-xs text-muted-foreground">
+        {dadosIndisponiveis
+          ? "Não foi possível validar a consistência enquanto os dados estão indisponíveis."
+          : `Regra de consistência: ${formatMetric(summary.profWithUnit)} (A — Total com Unidade) = ${formatMetric(summary.profWithSetor)} (B — Com Setor) + ${formatMetric(summary.profWithoutSetor)} (C — Sem Setor). A ausência de setor não é pendência cadastral.`}
       </div>
     </div>
   );

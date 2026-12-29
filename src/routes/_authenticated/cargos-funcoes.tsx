@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -30,6 +29,7 @@ import {
 import { toast } from "sonner";
 import { Plus, Pencil, PowerOff, Power, Briefcase, Trash2, ChevronRight, ChevronDown, Download, Search } from "lucide-react";
 import { useCurrentUser } from "@/hooks/use-permissions";
+import { RhWorkspaceLinks } from "@/components/gestao/rh-workspace-links";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -46,7 +46,7 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authenticated/cargos-funcoes")({
   validateSearch: searchSchema,
-  errorComponent: ErrorComponent,
+  
   component: CargosFuncoesPage,
 });
 
@@ -58,6 +58,7 @@ type Cargo = {
   nivel: NivelCargo | null;
   area_profissional: AreaProfissional | null;
   exige_conselho: boolean;
+  carga_horaria_semanal: number | null;
   status: "ativa" | "inativa" | "suspensa" | "arquivada";
   funcoes?: Funcao[];
 };
@@ -104,6 +105,7 @@ function CargosFuncoesPage() {
       nivel: null,
       area_profissional: "Outros",
       exige_conselho: false,
+      carga_horaria_semanal: null,
     },
   });
 
@@ -119,6 +121,7 @@ function CargosFuncoesPage() {
 
   const { data: rawData, isLoading } = useQuery({
     queryKey: ["cargos-funcoes-consolidado"],
+    enabled: isMaster,
     queryFn: async () => {
       const { data: cargos, error: cErr } = await supabase
         .from("cargos")
@@ -140,6 +143,7 @@ function CargosFuncoesPage() {
 
   const { data: uso = { cargos: {}, funcoes: {} } } = useQuery({
     queryKey: ["cargos-funcoes-uso"],
+    enabled: isMaster,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_cargos_funcoes_uso");
       if (error) throw error;
@@ -150,6 +154,32 @@ function CargosFuncoesPage() {
       } as { cargos: Record<string, number>, funcoes: Record<string, number> };
     },
     staleTime: 5 * 60 * 1000,
+  });
+
+  // Divergência carga do profissional × padrão do cargo: só alerta/contagem.
+  // Não corrige ninguém automaticamente nem inventa regra de qual vale.
+  const { data: divergenciaCarga = {} } = useQuery({
+    queryKey: ["cargos-divergencia-carga"],
+    enabled: isMaster && !!rawData,
+    queryFn: async () => {
+      const padrao = new Map((rawData ?? []).filter((c) => c.carga_horaria_semanal != null).map((c) => [c.id, c.carga_horaria_semanal as number]));
+      if (!padrao.size) return {} as Record<string, number>;
+      const { data, error } = await supabase
+        .from("profissionais")
+        .select("cargo_id, carga_horaria_semanal")
+        .is("deleted_at", null)
+        .in("cargo_id", Array.from(padrao.keys()))
+        .not("carga_horaria_semanal", "is", null)
+        .limit(10000);
+      if (error) throw error;
+      const map: Record<string, number> = {};
+      for (const r of data ?? []) {
+        if (r.cargo_id && padrao.get(r.cargo_id) !== r.carga_horaria_semanal) {
+          map[r.cargo_id] = (map[r.cargo_id] ?? 0) + 1;
+        }
+      }
+      return map;
+    },
   });
 
   const filteredData = useMemo(() => {
@@ -222,8 +252,9 @@ function CargosFuncoesPage() {
   const saveCargoMut = useMutation({
     mutationFn: async (values: CargoFormData) => {
       if (editingCargo) {
-        const { error } = await supabase.from("cargos").update(values as any).eq("id", editingCargo.id);
+        const { data, error } = await supabase.from("cargos").update(values as any).eq("id", editingCargo.id).select("id");
         if (error) throw error;
+        if (!data?.length) throw new Error("Sem permissão para alterar este cargo. Nada foi salvo.");
       } else {
         const { error } = await supabase.from("cargos").insert(values as any);
         if (error) throw error;
@@ -233,6 +264,7 @@ function CargosFuncoesPage() {
       toast.success(editingCargo ? "Cargo atualizado" : "Cargo criado");
       setCargoDialogOpen(false);
       qc.invalidateQueries({ queryKey: ["cargos-funcoes-consolidado"] });
+      qc.invalidateQueries({ queryKey: ["cargos-divergencia-carga"] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -312,6 +344,7 @@ function CargosFuncoesPage() {
 
   return (
     <div className="space-y-6">
+      <RhWorkspaceLinks />
       <div className="flex items-center gap-3">
         <div className="flex h-10 w-10 items-center justify-center rounded-md bg-primary/10 text-primary">
           <Briefcase className="h-5 w-5" />
@@ -331,7 +364,7 @@ function CargosFuncoesPage() {
               disabled={filtro === 'funcoes'}
               onClick={() => {
                 setEditingCargo(null);
-                cargoForm.reset({ nome: "", codigo: null, cbo: null, nivel: null, area_profissional: "Outros", exige_conselho: false });
+                cargoForm.reset({ nome: "", codigo: null, cbo: null, nivel: null, area_profissional: "Outros", exige_conselho: false, carga_horaria_semanal: null });
                 setCargoDialogOpen(true);
               }}
             >
@@ -498,7 +531,19 @@ function CargosFuncoesPage() {
                         <div className="w-6" />
                       )}
                     </td>
-                    <td className="p-3 font-bold text-slate-900">{cargo.nome}</td>
+                    <td className="p-3 font-bold text-slate-900">
+                      {cargo.nome}
+                      {cargo.carga_horaria_semanal != null && (
+                        <Badge variant="outline" className="ml-2 font-normal" title="Carga horária padrão do cargo">
+                          {cargo.carga_horaria_semanal}h/sem
+                        </Badge>
+                      )}
+                      {(divergenciaCarga[cargo.id] ?? 0) > 0 && (
+                        <Badge variant="secondary" className="ml-1 font-normal" title="Profissionais deste cargo com carga diferente do padrão do cargo. Alerta apenas: nenhum cadastro é alterado automaticamente.">
+                          {divergenciaCarga[cargo.id]} com carga diferente
+                        </Badge>
+                      )}
+                    </td>
                     <td className="p-3 text-muted-foreground">{cargo.cbo || "—"}</td>
                     <td className="p-3 capitalize">{cargo.nivel || "—"}</td>
                     <td className="p-3">
@@ -513,7 +558,8 @@ function CargosFuncoesPage() {
                           cbo: cargo.cbo,
                           nivel: cargo.nivel,
                           area_profissional: cargo.area_profissional,
-                          exige_conselho: cargo.exige_conselho
+                          exige_conselho: cargo.exige_conselho,
+                          carga_horaria_semanal: cargo.carga_horaria_semanal
                         });
                         setCargoDialogOpen(true);
                       }}>
@@ -675,6 +721,23 @@ function CargosFuncoesPage() {
             <div className="flex items-center gap-2">
               <Checkbox checked={cargoForm.watch("exige_conselho")} onCheckedChange={v => cargoForm.setValue("exige_conselho", v === true)} />
               <Label className="text-sm font-normal">Exige registro em conselho profissional</Label>
+            </div>
+                        <div>
+              <Label>Carga horária padrão (h/semana)</Label>
+              <Input
+                type="number"
+                min={1}
+                max={60}
+                step={1}
+                placeholder="Ex.: 40 — deixe vazio se o cargo não tem padrão"
+                value={cargoForm.watch("carga_horaria_semanal") ?? ""}
+                onChange={e => cargoForm.setValue("carga_horaria_semanal", e.target.value === "" ? null : Number(e.target.value), { shouldValidate: true })}
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                Padrão do cargo. Não altera a carga já cadastrada nos profissionais;
+                quem estiver diferente aparece como alerta na lista.
+              </p>
+              <FormError field="carga_horaria_semanal" errors={cargoForm.formState.errors} />
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setCargoDialogOpen(false)}>Cancelar</Button>

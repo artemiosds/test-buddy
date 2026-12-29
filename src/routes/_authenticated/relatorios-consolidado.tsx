@@ -1,5 +1,4 @@
 import { parseNumeroPtBr } from "@/lib/numero-ptbr";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -22,11 +21,12 @@ import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
 import type { Database } from "@/integrations/supabase/types";
 import { RelatoriosTabs } from "@/components/relatorios-tabs";
 import { finalizarPdf } from "@/lib/pdf-pipeline";
+import { fetchAllPages } from "@/lib/fetch-all-pages";
 
 type TipoFolha = Database["public"]["Enums"]["tipo_frequencia"];
 type StatusLinha = Database["public"]["Enums"]["status_linha_frequencia"];
 
-export const Route = createFileRoute("/_authenticated/relatorios-consolidado")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-consolidado")({ 
   component: RelatorioConsolidadoPage,
 });
 
@@ -111,10 +111,15 @@ function RelatorioConsolidadoPage() {
     queryKey: ["rel-consolidado", competenciaId, tipo],
     enabled: canView && !!competenciaId,
     queryFn: async () => {
-      let q = supabase
-        .from("frequencia_profissional")
-        .select(
-          `
+      // Sem range o PostgREST corta no teto do servidor (padrão 1.000) e o
+      // antigo limit(10000) cortava em 10.000 — ambos sem aviso, subestimando
+      // o consolidado. Lê página a página, com ordenação estável por id.
+      const data = await fetchAllPages<Row>(async (from, to) => {
+        let q = supabase
+          .from("frequencia_profissional")
+          .select(
+            `
+          id,
           faltas_injustificadas, atestado, he_50, he_100, adicional_noturno,
           plantoes_extras, sobreaviso, incentivo, status_linha,
           frequencias!inner(
@@ -125,13 +130,15 @@ function RelatorioConsolidadoPage() {
             )
           )
         `,
-        )
-        .is("deleted_at", null)
-        .eq("frequencias.competencia_unidades.competencia_id", competenciaId);
-      if (tipo !== "all") q = q.eq("frequencias.tipo", tipo);
-      const { data, error } = await q.limit(10000);
-      if (error) throw error;
-      return (data ?? []) as unknown as Row[];
+          )
+          .is("deleted_at", null)
+          .eq("frequencias.competencia_unidades.competencia_id", competenciaId)
+          .order("id");
+        if (tipo !== "all") q = q.eq("frequencias.tipo", tipo);
+        const { data: pagina, error } = await q.range(from, to);
+        return { data: (pagina ?? []) as unknown as Row[], error };
+      });
+      return data;
     },
   });
 
@@ -403,11 +410,11 @@ function RelatorioConsolidadoPage() {
           <Button
             variant="outline"
             onClick={exportarPDF}
-            disabled={!canExport || !aggregated.length}
+            disabled={!canExport || isLoading || !aggregated.length}
           >
             <Download className="mr-2 h-4 w-4" /> PDF
           </Button>
-          <Button onClick={exportarXLSX} disabled={!canExport || !aggregated.length}>
+          <Button onClick={exportarXLSX} disabled={!canExport || isLoading || !aggregated.length}>
             <FileSpreadsheet className="mr-2 h-4 w-4" /> Excel
           </Button>
         </div>
@@ -471,7 +478,7 @@ function RelatorioConsolidadoPage() {
                     colSpan={HEADERS.length}
                     className="px-3 py-8 text-center text-muted-foreground"
                   >
-                    Carregando...
+                    Carregando…
                   </td>
                 </tr>
               )}

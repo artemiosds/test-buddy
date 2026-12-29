@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -29,6 +28,7 @@ import {
   type DataTableColumn,
 } from "@/components/shared";
 import { Button } from "@/components/ui/button";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -40,7 +40,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 
-export const Route = createFileRoute("/_authenticated/setores/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/setores/$id")({ 
   component: () => (
     <PermissionGate
       anyOf={["unidade.visualizar", "profissional.visualizar"]}
@@ -129,7 +129,7 @@ function SetorPainelPage() {
         .is("deleted_at", null)
         .order("data_inicio", { ascending: false })
         .limit(5);
-      if (error) return [];
+      if (error) throw error;
       return data ?? [];
     },
     retry: false,
@@ -178,8 +178,12 @@ function SetorPainelPage() {
     );
   }, [profs, teamSearch]);
 
-  if (setorQ.isLoading)
-    return <div className="p-6 text-sm text-muted-foreground">Carregando painel...</div>;
+  if (setorQ.isLoading || setorQ.isError)
+    return (
+      <div className="p-6">
+        <QueryFeedback loading={setorQ.isLoading} error={setorQ.isError} onRetry={setorQ.refetch} label="o painel do setor" />
+      </div>
+    );
   if (!s) return <div className="p-6">Setor não encontrado.</div>;
 
   const compAtivaId = a.competenciaId;
@@ -247,32 +251,34 @@ function SetorPainelPage() {
         }
       />
 
+      <QueryFeedback error={profsQ.isError} onRetry={profsQ.refetch} label="a equipe do setor" />
+
       <Section title="Resumo">
         <KpiGrid>
           <KpiCard
             label="Profissionais"
-            value={profs.length}
+            value={profsQ.isError ? "—" : profs.length}
             loading={profsQ.isLoading}
             icon={<Users className="h-4 w-4" />}
           />
           <KpiCard
             label="Ativos"
-            value={counts.ativos}
+            value={profsQ.isError ? "—" : counts.ativos}
             loading={profsQ.isLoading}
             icon={<UserCheck className="h-4 w-4" />}
           />
-          <KpiCard label="Afastados" value={counts.afastados} loading={profsQ.isLoading} />
-          <KpiCard label="Férias" value={counts.ferias} loading={profsQ.isLoading} />
-          <KpiCard label="Licenças" value={counts.licencas} loading={profsQ.isLoading} />
+          <KpiCard label="Afastados" value={profsQ.isError ? "—" : counts.afastados} loading={profsQ.isLoading} />
+          <KpiCard label="Férias" value={profsQ.isError ? "—" : counts.ferias} loading={profsQ.isLoading} />
+          <KpiCard label="Licenças" value={profsQ.isError ? "—" : counts.licencas} loading={profsQ.isLoading} />
           <KpiCard
             label="Cargos"
-            value={counts.cargos}
+            value={profsQ.isError ? "—" : counts.cargos}
             loading={profsQ.isLoading}
             icon={<Briefcase className="h-4 w-4" />}
           />
           <KpiCard
             label="Funções"
-            value={counts.funcoes}
+            value={profsQ.isError ? "—" : counts.funcoes}
             loading={profsQ.isLoading}
             icon={<Layers className="h-4 w-4" />}
           />
@@ -387,6 +393,8 @@ function SetorPainelPage() {
           <CardContent>
             {movsQ.isLoading ? (
               <div className="text-sm text-muted-foreground">Carregando...</div>
+            ) : movsQ.isError ? (
+              <QueryFeedback error onRetry={movsQ.refetch} label="as movimentações" />
             ) : (movsQ.data?.length ?? 0) === 0 ? (
               <EmptyState
                 title="Nenhuma movimentação registrada"

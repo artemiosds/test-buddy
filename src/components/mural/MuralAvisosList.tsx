@@ -36,6 +36,8 @@ import { useCurrentUser } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SafeHtml } from "@/components/shared/SafeHtml";
+import { useConfirm } from "@/components/shared/ConfirmDialog";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { useState, useMemo, useEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -49,6 +51,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 export function MuralAvisosList() {
+  const askConfirm = useConfirm();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
   const fetchAvisos = useServerFn(listarAvisosAtivos);
@@ -72,7 +75,7 @@ export function MuralAvisosList() {
 
   const isManagement = user?.perfil_codigo === 'MASTER' || user?.perfil_codigo === 'GESTOR' || user?.is_master;
 
-  const { data: avisos, isLoading } = useQuery({
+  const { data: avisos, isLoading, isError, refetch } = useQuery({
     queryKey: ["mural-avisos"],
     queryFn: () => fetchAvisos(),
   });
@@ -145,7 +148,7 @@ export function MuralAvisosList() {
       case 'critica': return <Badge variant="destructive" className="uppercase text-[10px]">Crítico</Badge>;
       case 'alta': return <Badge className="bg-orange-500 text-white hover:bg-orange-600 uppercase text-[10px]">Urgente</Badge>;
       case 'normal': return <Badge variant="secondary" className="uppercase text-[10px]">Informativo</Badge>;
-      default: return <Badge variant="outline" className="uppercase text-[10px]">{prioridade}</Badge>;
+      default: return <Badge variant="outline" className="uppercase text-[10px]">{{ baixa: "Baixa", media: "Média" }[prioridade] ?? prioridade}</Badge>;
     }
   };
 
@@ -187,7 +190,8 @@ export function MuralAvisosList() {
         </div>
       </div>
 
-      {filteredAvisos.length === 0 ? (
+      <QueryFeedback error={isError} onRetry={refetch} label="os avisos do mural" />
+      {isError ? null : filteredAvisos.length === 0 ? (
         <div className="flex flex-col items-center justify-center p-20 text-muted-foreground bg-muted/10 rounded-3xl border-2 border-dashed border-border/50">
           <Megaphone className="h-16 w-16 mb-4 opacity-10" />
           <h3 className="text-lg font-bold">Nenhum aviso encontrado</h3>
@@ -321,9 +325,15 @@ export function MuralAvisosList() {
                           
                           <DropdownMenuItem 
                             onClick={() => {
-                              if (confirm("Deseja realmente desativar este aviso?")) {
-                                mutationDesativar.mutate(aviso.id);
-                              }
+                              void (async () => {
+                                const ok = await askConfirm({
+                                  title: "Desativar este aviso?",
+                                  description: "Ele sai do mural, mas o registro é preservado no histórico.",
+                                  tone: "destructive",
+                                  confirmLabel: "Desativar",
+                                });
+                                if (ok) mutationDesativar.mutate(aviso.id);
+                              })();
                             }}
                             className="flex items-center gap-2 cursor-pointer text-destructive focus:text-destructive focus:bg-destructive/5 font-medium py-2"
                           >

@@ -7,7 +7,7 @@ import { useState } from "react";
 import { FileText, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { useCurrentUser } from "@/hooks/use-permissions";
+import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import type { AbntRelatorio } from "@/lib/relatorio-abnt";
 
 export function BotaoRelatorioAbnt<T>({
@@ -16,6 +16,7 @@ export function BotaoRelatorioAbnt<T>({
   size = "sm",
   variant = "default",
   disabled,
+  permissaoExportar = "relatorio.exportar",
 }: {
   relatorio: () =>
     | Omit<AbntRelatorio<T>, "emitidoPor">
@@ -24,11 +25,19 @@ export function BotaoRelatorioAbnt<T>({
   size?: "sm" | "default";
   variant?: "default" | "outline" | "secondary";
   disabled?: boolean;
+  /** Permissão exigida para exportar (padrão: relatorio.exportar; pendências usam pendencia.exportar). */
+  permissaoExportar?: string;
 }) {
   const [gerando, setGerando] = useState(false);
   const { data: me } = useCurrentUser();
+  const { has } = usePermissions();
+  const canExport = !!me?.is_master || has(permissaoExportar);
 
   async function gerar() {
+    if (!canExport) {
+      toast.error("Você não tem permissão para exportar relatórios.");
+      return;
+    }
     setGerando(true);
     try {
       const cfg = await relatorio();
@@ -58,7 +67,8 @@ export function BotaoRelatorioAbnt<T>({
       size={size}
       variant={variant}
       onClick={() => void gerar()}
-      disabled={disabled || gerando}
+      disabled={disabled || gerando || !canExport}
+      title={canExport ? undefined : "Sem permissão para exportar"}
     >
       {gerando ? (
         <Loader2 className="mr-1 h-4 w-4 animate-spin" />

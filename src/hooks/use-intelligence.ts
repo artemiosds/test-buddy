@@ -55,8 +55,7 @@ export type IntelligenceResult = {
 export function useIntelligence(a: ReturnType<typeof useAnalytics>): IntelligenceResult {
   return useMemo(() => {
     const total = a.totalProfessionals.data ?? 0;
-    const sb = a.statusBreakdown.data ?? {};
-    const afastados = sb["afastado"] ?? 0;
+    const afastados = a.kpisSituacao.data.afastados;
     const alertas = a.alertas.data;
     const semLotacao = Math.max(
       alertas?.semUnidade ?? 0,
@@ -134,7 +133,7 @@ export function useIntelligence(a: ReturnType<typeof useAnalytics>): Intelligenc
 
     const isLoading =
       a.totalProfessionals.isLoading ||
-      a.statusBreakdown.isLoading ||
+      a.kpisSituacao.isLoading ||
       a.alertas.isLoading ||
       a.integridade.isLoading;
 
@@ -142,8 +141,8 @@ export function useIntelligence(a: ReturnType<typeof useAnalytics>): Intelligenc
   }, [
     a.totalProfessionals.data,
     a.totalProfessionals.isLoading,
-    a.statusBreakdown.data,
-    a.statusBreakdown.isLoading,
+    a.kpisSituacao.data,
+    a.kpisSituacao.isLoading,
     a.alertas.data,
     a.alertas.isLoading,
     a.pendencias.data,

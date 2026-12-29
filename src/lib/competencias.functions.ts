@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 import { ACOES, EVENTOS, ensurePermission, emitEvento } from "./authz.server";
+import { classificarVinculosUnidade } from "./competencia-unit-links";
+import { transicaoCompetenciaPermitida } from "./competencia-status";
 
 const CriarSchema = z.object({
   ano: z.number().int().min(2000).max(2100),
@@ -45,28 +47,9 @@ export const criarCompetencia = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     const id = row.id as string;
 
-    // 1. Automação no Vínculo de Unidades:
-    // Vincula automaticamente TODAS as unidades ativas da secretaria correspondente
-    const { data: unidades, error: uErr } = await context.supabase
-      .from("unidades")
-      .select("id")
-      .eq("secretaria_id", data.secretaria_id)
-      .eq("status", "ativa");
-
-    if (uErr) throw new Error(`Erro ao buscar unidades: ${uErr.message}`);
-
-    if (unidades && unidades.length > 0) {
-      const vinculos = unidades.map((u) => ({
-        competencia_id: id,
-        unidade_id: u.id,
-        status: "nao_iniciada" as const,
-        created_by: context.userId,
-      }));
-
-      const { error: vErr } = await context.supabase.from("competencia_unidades").insert(vinculos);
-
-      if (vErr) throw new Error(`Erro ao vincular unidades automaticamente: ${vErr.message}`);
-    }
+    // As unidades ativas são vinculadas pelo trigger existente
+    // trg_competencias_auto_vincular; não repetir INSERT aqui, pois a relação
+    // tem chave única (competencia_id, unidade_id).
 
     await emitEvento(context.supabase, EVENTOS.COMPETENCIA_CRIADA, "competencia", id, {
       ano: data.ano,
@@ -217,18 +200,36 @@ export const alterarStatusCompetencia = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => StatusSchema.parse(d))
   .handler(async ({ data, context }) => {
-    // Autorização por destino (mapeia status → ação canônica)
+    const { data: atual, error: atualError } = await context.supabase
+      .from("competencias")
+      .select("id, status, secretaria_id")
+      .eq("id", data.id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (atualError) throw new Error(atualError.message);
+    if (!atual) throw new Error("Competência não encontrada ou sem acesso.");
+
+    if (!transicaoCompetenciaPermitida(atual.status, data.status)) {
+      throw new Error(`Não é permitido alterar a competência de "${atual.status}" para "${data.status}". Atualize a lista e confira o status atual.`);
+    }
+
+    // A ação é verificada no escopo da secretaria antes de qualquer alteração.
     const acaoPorDestino: Record<string, string> = {
       encerrada: ACOES.COMPETENCIA_ENCERRAR,
       arquivada: ACOES.COMPETENCIA_ARQUIVAR,
       aberta: ACOES.COMPETENCIA_REABRIR,
       em_processamento: ACOES.COMPETENCIA_EDITAR,
     };
-    await ensurePermission(
-      context.supabase,
-      context.userId,
-      acaoPorDestino[data.status] ?? ACOES.COMPETENCIA_EDITAR,
-    );
+    const acao = acaoPorDestino[data.status] ?? ACOES.COMPETENCIA_EDITAR;
+    await ensurePermission(context.supabase, context.userId, acao, {
+      _secretaria_id: atual.secretaria_id,
+    });
+    // A política existente de UPDATE também exige competencia.editar.
+    if (acao !== ACOES.COMPETENCIA_EDITAR) {
+      await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR, {
+        _secretaria_id: atual.secretaria_id,
+      });
+    }
 
     let resumoEncerramento: Awaited<ReturnType<typeof resumirPendenciasEncerramento>> | null = null;
     if (data.status === "encerrada") {
@@ -250,11 +251,15 @@ export const alterarStatusCompetencia = createServerFn({ method: "POST" })
       patch.motivo_reabertura = data.motivo;
     }
 
-    const { error } = await context.supabase
+    const { count: alterados, error } = await context.supabase
       .from("competencias")
-      .update(patch as never)
-      .eq("id", data.id);
+      .update(patch as never, { count: "exact" })
+      .eq("id", data.id)
+      .eq("status", atual.status);
     if (error) throw new Error(error.message);
+    if (alterados !== 1) {
+      throw new Error("A competência foi alterada por outra operação. Atualize a lista e confira o status atual.");
+    }
 
     const EVENTO_POR_DESTINO: Record<string, string> = {
       encerrada: EVENTOS.COMPETENCIA_ENCERRADA,
@@ -265,6 +270,8 @@ export const alterarStatusCompetencia = createServerFn({ method: "POST" })
     if (tipoEvento) {
       await emitEvento(context.supabase, tipoEvento, "competencia", data.id, {
         motivo: data.motivo ?? null,
+        status_anterior: atual.status,
+        status_novo: data.status,
         encerramento_manual_forcado:
           data.status === "encerrada" ? Boolean(data.forcar && (resumoEncerramento?.total ?? 0) > 0) : false,
         folhas_pendentes_no_encerramento:
@@ -285,28 +292,214 @@ export const vincularUnidadesCompetencia = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => VincularSchema.parse(d))
   .handler(async ({ data, context }) => {
-    await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR);
-    const rows = data.unidade_ids.map((uid) => ({
-      competencia_id: data.competencia_id,
-      unidade_id: uid,
-      status: "nao_iniciada" as const,
-      created_by: context.userId,
-    }));
-    const { error } = await context.supabase.from("competencia_unidades").insert(rows);
-    if (error) throw new Error(error.message);
-    return { count: rows.length };
+    const unidadeIds = [...new Set(data.unidade_ids)];
+    const { data: competencia, error: competenciaError } = await context.supabase
+      .from("competencias")
+      .select("id, secretaria_id, status")
+      .eq("id", data.competencia_id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (competenciaError) throw new Error(competenciaError.message);
+    if (!competencia) throw new Error("Competência não encontrada ou sem acesso.");
+    if (competencia.status !== "aberta") {
+      throw new Error("Somente competências abertas permitem vincular ou restaurar unidades.");
+    }
+
+    await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR, {
+      _secretaria_id: competencia.secretaria_id,
+    });
+
+    const { data: unidades, error: unidadesError } = await context.supabase
+      .from("unidades")
+      .select("id, secretaria_id, status")
+      .in("id", unidadeIds)
+      .is("deleted_at", null);
+    if (unidadesError) throw new Error(unidadesError.message);
+    const unidadesValidas = new Set(
+      (unidades ?? [])
+        .filter(u => u.secretaria_id === competencia.secretaria_id && u.status === "ativa")
+        .map(u => u.id),
+    );
+    const rejeitada = unidadeIds.filter(id => !unidadesValidas.has(id));
+    if (rejeitada.length) {
+      throw new Error("Uma ou mais unidades não estão ativas, não pertencem à secretaria da competência ou não estão no seu escopo de acesso.");
+    }
+    for (const unidadeId of unidadeIds) {
+      await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR, {
+        _unidade_id: unidadeId,
+        _secretaria_id: competencia.secretaria_id,
+      });
+      // A restauração usa UPDATE; a inclusão usa INSERT e sua própria permissão RLS.
+      // Validar ambos antes da primeira gravação evita operações parciais em seleções mistas.
+      await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_CRIAR, {
+        _unidade_id: unidadeId,
+        _secretaria_id: competencia.secretaria_id,
+      });
+    }
+
+    const { data: vinculosAtivos, error: ativosError } = await context.supabase
+      .from("competencia_unidades")
+      .select("unidade_id")
+      .eq("competencia_id", data.competencia_id)
+      .in("unidade_id", unidadeIds)
+      .is("deleted_at", null);
+    if (ativosError) throw new Error(ativosError.message);
+
+    // A relação possui chave única histórica. Primeiro reativa registros lógicos
+    // existentes; somente as unidades realmente novas recebem INSERT.
+    const { data: vinculosRestaurados, error: restauracaoError } = await context.supabase
+      .from("competencia_unidades")
+      .update({ deleted_at: null, deleted_by: null, updated_by: context.userId })
+      .eq("competencia_id", data.competencia_id)
+      .in("unidade_id", unidadeIds)
+      .not("deleted_at", "is", null)
+      .select("id, unidade_id");
+    if (restauracaoError) throw new Error(restauracaoError.message);
+
+    const plano = classificarVinculosUnidade(
+      unidadeIds,
+      (vinculosAtivos ?? []).map(v => v.unidade_id),
+      (vinculosRestaurados ?? []).map(v => v.unidade_id),
+    );
+
+    let vinculosNovos: Array<{ id: string; unidade_id: string }> = [];
+    if (plano.novas.length) {
+      const novasRelacoes = plano.novas.map(unidadeId => ({
+        competencia_id: data.competencia_id,
+        unidade_id: unidadeId,
+        status: "nao_iniciada" as const,
+        created_by: context.userId,
+      }));
+      const { data: inseridos, error: insercaoError } = await context.supabase
+        .from("competencia_unidades")
+        .upsert(novasRelacoes, {
+          onConflict: "competencia_id,unidade_id",
+          ignoreDuplicates: true,
+        })
+        .select("id, unidade_id");
+      if (insercaoError) throw new Error(insercaoError.message);
+      vinculosNovos = inseridos ?? [];
+    }
+
+    const email = typeof context.claims?.email === "string" ? context.claims.email : null;
+    const registrosAuditoria = [
+      ...(vinculosRestaurados ?? []).map(v => ({
+        usuario_id: context.userId,
+        usuario_email: email,
+        operacao: "update" as const,
+        tabela: "competencia_unidades",
+        registro_id: v.id,
+        valor_anterior: { deleted_at: "preenchido" },
+        valor_novo: { deleted_at: null },
+        contexto: {
+          acao: "restaurar_vinculo_unidade_competencia",
+          competencia_id: data.competencia_id,
+          unidade_id: v.unidade_id,
+        },
+      })),
+      ...vinculosNovos.map(v => ({
+        usuario_id: context.userId,
+        usuario_email: email,
+        operacao: "insert" as const,
+        tabela: "competencia_unidades",
+        registro_id: v.id,
+        valor_anterior: null,
+        valor_novo: {
+          competencia_id: data.competencia_id,
+          unidade_id: v.unidade_id,
+          status: "nao_iniciada",
+        },
+        contexto: {
+          acao: "vincular_unidade_competencia",
+          competencia_id: data.competencia_id,
+          unidade_id: v.unidade_id,
+        },
+      })),
+    ];
+    if (registrosAuditoria.length) {
+      const { error: auditError } = await context.supabase
+        .from("audit_log")
+        .insert(registrosAuditoria as never);
+      if (auditError) {
+        throw new Error(`Vínculos atualizados, mas não foi possível registrar a auditoria: ${auditError.message}`);
+      }
+    }
+
+    return {
+      count: plano.restauradas.length + plano.novas.length,
+      restauradas: plano.restauradas.length,
+      jaVinculadas: plano.jaAtivas.length,
+      novas: plano.novas.length,
+    };
   });
 
 export const desvincularUnidadeCompetencia = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
-    await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR);
-    const { error } = await context.supabase
+    const { data: vinculo, error: vinculoError } = await context.supabase
       .from("competencia_unidades")
-      .update({ deleted_at: new Date().toISOString(), deleted_by: context.userId })
-      .eq("id", data.id);
+      .select("id, competencia_id, unidade_id, status")
+      .eq("id", data.id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (vinculoError) throw new Error(vinculoError.message);
+    if (!vinculo) throw new Error("Vínculo não encontrado ou já removido.");
+    if (vinculo.status !== "nao_iniciada") {
+      throw new Error("Somente vínculos ainda não iniciados podem ser removidos.");
+    }
+
+    const { data: competencia, error: competenciaError } = await context.supabase
+      .from("competencias")
+      .select("secretaria_id, status")
+      .eq("id", vinculo.competencia_id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (competenciaError) throw new Error(competenciaError.message);
+    if (!competencia) throw new Error("Competência não encontrada ou sem acesso.");
+    if (competencia.status !== "aberta") {
+      throw new Error("Somente competências abertas permitem desvincular unidades.");
+    }
+
+    await ensurePermission(context.supabase, context.userId, ACOES.COMPETENCIA_EDITAR, {
+      _unidade_id: vinculo.unidade_id,
+      _secretaria_id: competencia.secretaria_id,
+    });
+
+    const removidoEm = new Date().toISOString();
+    const { count: alterados, error } = await context.supabase
+      .from("competencia_unidades")
+      .update(
+        { deleted_at: removidoEm, deleted_by: context.userId },
+        { count: "exact" },
+      )
+      .eq("id", data.id)
+      .is("deleted_at", null);
     if (error) throw new Error(error.message);
+    // A política de SELECT oculta vínculos excluídos logicamente; não usar
+    // RETURNING aqui, pois a leitura posterior à alteração seria filtrada pelo RLS.
+    if (alterados !== 1) {
+      throw new Error("O vínculo mudou durante a operação ou não está no seu escopo. Atualize a lista e tente novamente.");
+    }
+
+    const { error: auditError } = await context.supabase
+      .from("audit_log")
+      .insert({
+        usuario_id: context.userId,
+        usuario_email: typeof context.claims?.email === "string" ? context.claims.email : null,
+        operacao: "update",
+        tabela: "competencia_unidades",
+        registro_id: vinculo.id,
+        valor_anterior: { deleted_at: null, status: vinculo.status },
+        valor_novo: { deleted_at: removidoEm, status: vinculo.status },
+        contexto: {
+          acao: "desvincular_unidade_competencia",
+          competencia_id: vinculo.competencia_id,
+          unidade_id: vinculo.unidade_id,
+        },
+      } as never);
+    if (auditError) throw new Error(`Vínculo removido, mas não foi possível registrar a auditoria: ${auditError.message}`);
+
     return { id: data.id };
   });
 

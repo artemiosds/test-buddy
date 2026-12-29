@@ -24,6 +24,7 @@ const GERENCIAIS = [
   { to: "/relatorios-gerenciais/auditoria", label: "Auditoria" },
   { to: "/relatorio-inteligente", label: "⭐ Relatório Geral Inteligente" },
   { to: "/relatorios-gerenciais/geral-cargos", label: "Geral Cargos" },
+  { to: "/relatorios-gerenciais/planilha-geral-servidores", label: "Planilha Geral de Servidores" },
 ] as const;
 
 function Row({
@@ -48,8 +49,9 @@ function Row({
           <Link
             key={t.to}
             to={t.to}
+            aria-current={active ? "page" : undefined}
             className={cn(
-              "rounded-md px-3 py-1.5 text-sm transition-colors",
+              "rounded-md px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "bg-primary text-primary-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",

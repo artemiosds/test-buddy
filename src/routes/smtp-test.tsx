@@ -7,21 +7,46 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
+import { useCurrentUser } from "@/hooks/use-permissions";
 
 export const Route = createFileRoute("/smtp-test")({
   component: SmtpTestPage,
 });
 
 function SmtpTestPage() {
-  const [email, setEmail] = useState("artemiosouza99@gmail.com");
+  const [email, setEmail] = useState("");
   const testSmtp = useServerFn(testSmtpConnection);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
 
+  const { data: me, isLoading: meLoading } = useCurrentUser();
+  const isMaster = !!me?.is_master;
+
   const { data: envStatus } = useQuery({
     queryKey: ["smtp-env-status"],
     queryFn: () => getSmtpEnvStatus(),
+    enabled: isMaster,
   });
+
+  if (meLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-8 text-slate-50">
+        Carregando...
+      </div>
+    );
+  }
+  if (!isMaster) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-8 text-slate-50">
+        <div className="max-w-md space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-6">
+          <h1 className="text-xl font-bold">Acesso negado</h1>
+          <p className="text-sm text-slate-400">
+            O diagnóstico de SMTP é restrito ao perfil Master.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const handleTest = async () => {
     setLoading(true);

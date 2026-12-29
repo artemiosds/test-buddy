@@ -1,4 +1,7 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { Input } from "@/components/ui/input";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { normalizeNavigationSearch } from "@/lib/navigation-shortcuts";
+import { resumirContagemPrazo } from "@/lib/prazo-envio-etapas";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -8,6 +11,7 @@ import {
   desvincularUnidadeCompetencia,
 } from "@/lib/competencias.functions";
 import { Button } from "@/components/ui/button";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
@@ -16,7 +20,7 @@ import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
 import type { Database } from "@/integrations/supabase/types";
 import { useState, useMemo } from "react";
 
-export const Route = createFileRoute("/_authenticated/competencias/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/competencias/$id")({ 
   component: DetalhePage,
 });
 
@@ -64,14 +68,16 @@ function DetalhePage() {
   const { has } = usePermissions();
   const { data: me } = useCurrentUser();
   const qc = useQueryClient();
+  const [busca, setBusca] = useState("");
+  const [statusFiltro, setStatusFiltro] = useState("todos");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  const { data: competencia } = useQuery({
+  const { data: competencia, isLoading: compLoading, isError: compError, refetch: retryComp } = useQuery({
     queryKey: ["competencia", id],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("competencias")
-        .select("id, ano, mes, status, secretaria_id, data_inicio, data_fim")
+        .select("id, ano, mes, status, secretaria_id, data_inicio, data_fim, prazo_envio, prazo_analise")
         .eq("id", id)
         .maybeSingle();
       if (error) throw error;
@@ -79,7 +85,7 @@ function DetalhePage() {
     },
   });
 
-  const { data: unidades } = useQuery({
+  const { data: unidades, isError: unidadesError, refetch: retryUnidades } = useQuery({
     queryKey: ["unidades-secretaria", competencia?.secretaria_id],
     enabled: !!competencia?.secretaria_id,
     queryFn: async () => {
@@ -94,12 +100,12 @@ function DetalhePage() {
     },
   });
 
-  const { data: vinculadas } = useQuery({
+  const { data: vinculadas, isLoading: linksLoading, isError: linksError, refetch: retryLinks } = useQuery({
     queryKey: ["competencia-unidades", id],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("competencia_unidades")
-        .select("id, unidade_id, status, data_envio, data_aprovacao, observacoes")
+        .select("id, unidade_id, status, data_envio, data_aprovacao, observacoes, unidades(nome, sigla, cnes)")
         .eq("competencia_id", id)
         .is("deleted_at", null);
       if (error) throw error;
@@ -119,13 +125,16 @@ function DetalhePage() {
   const desvincularFn = useServerFn(desvincularUnidadeCompetencia);
 
   const vincularMutation = useMutation({
-    mutationFn: async (unidadeIds: string[]) => {
-      await vincularFn({ data: { competencia_id: id, unidade_ids: unidadeIds } });
-    },
-    onSuccess: () => {
+    mutationFn: async (unidadeIds: string[]) =>
+      vincularFn({ data: { competencia_id: id, unidade_ids: unidadeIds } }),
+    onSuccess: (resultado) => {
       qc.invalidateQueries({ queryKey: ["competencia-unidades", id] });
       setSelected(new Set());
-      toast.success("Unidades vinculadas");
+      const mensagens: string[] = [];
+      if (resultado.novas > 0) mensagens.push(`${resultado.novas} nova(s)`);
+      if (resultado.restauradas > 0) mensagens.push(`${resultado.restauradas} restaurada(s)`);
+      if (resultado.jaVinculadas > 0) mensagens.push(`${resultado.jaVinculadas} já vinculada(s)`);
+      toast.success(mensagens.length ? mensagens.join(" · ") : "Nenhuma alteração necessária");
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -141,17 +150,28 @@ function DetalhePage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const canGerenciar = has("competencia.editar") || has("competencia.criar");
+  // A remoção lógica do vínculo exige editar; a inclusão exige editar + criar,
+  // em conformidade com as políticas RLS atuais da tabela.
+  const canGerenciar = has("competencia.editar");
+  const canVincular = canGerenciar && has("competencia.criar");
 
-  if (!competencia) {
-    return <div className="p-6 text-sm text-muted-foreground">Carregando...</div>;
-  }
+  if (compLoading || compError) return <QueryFeedback loading={compLoading} error={compError} onRetry={retryComp} label="a competência" />;
+  if (!competencia) return <p role="status" className="p-6 text-sm text-muted-foreground">Competência não encontrada ou sem acesso.</p>;
 
+
+  const unidadesMap = new Map((unidades ?? []).map(unidade => [unidade.id, unidade]));
+  const unidadeDe = (v: NonNullable<typeof vinculadas>[number]) => v.unidades ?? unidadesMap.get(v.unidade_id);
+  const visiveis = (vinculadas ?? []).filter(v => (statusFiltro === "todos"
+      || (statusFiltro === "enviadas_em_analise" ? (v.status === "enviada" || v.status === "em_analise") : v.status === statusFiltro))
+    && normalizeNavigationSearch(`${unidadeDe(v)?.nome ?? ""} ${unidadeDe(v)?.sigla ?? ""} ${unidadeDe(v)?.cnes ?? ""}`).includes(normalizeNavigationSearch(busca)));
   const encerrada = competencia.status !== "aberta";
+  const totalUnidadesVinculadas = vinculadas?.length ?? 0;
+  const totalEnvios = (vinculadas ?? []).filter(v => v.status === "enviada" || v.status === "em_analise").length;
+  const totalAprovadas = (vinculadas ?? []).filter(v => v.status === "aprovada").length;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Button asChild variant="ghost" size="sm">
             <Link to="/competencias">
@@ -163,22 +183,63 @@ function DetalhePage() {
             Competência {MESES[competencia.mes - 1]}/{competencia.ano}
           </h1>
           <p className="text-sm text-muted-foreground">Gestão de unidades vinculadas.</p>
+          <div className="mt-3 grid max-w-xl gap-2 sm:grid-cols-2">
+            {([
+              ["Prazo de envio", competencia.prazo_envio],
+              ["Prazo de análise", competencia.prazo_analise],
+            ] as const).map(([rotulo, prazo]) => {
+              const resumo = prazo ? resumirContagemPrazo(prazo) : null;
+              const emAberto = competencia.status === "aberta" || competencia.status === "em_processamento";
+              return (
+                <div key={rotulo} className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
+                  emAberto && resumo && (resumo.faixa === "vencido" || resumo.faixa === "critico")
+                    ? "border-destructive/30 bg-destructive/5 text-destructive"
+                    : emAberto && resumo?.faixa === "atencao"
+                      ? "border-warning/30 bg-warning/10 text-warning-soft-foreground"
+                      : "border-primary/20 bg-primary/5 text-foreground"
+                }`}>
+                  <span className="font-medium">{rotulo}:</span>
+                  <strong className="tabular-nums">
+                    {prazo ? new Date(`${prazo.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR") : "não definido"}
+                  </strong>
+                  {emAberto && resumo && <span className="tabular-nums">{resumo.texto}</span>}
+                </div>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">Corte às 23h59 (horário de Brasília) nos dois prazos.</p>
         </div>
         <Badge variant={competencia.status === "aberta" ? "default" : "outline"}>
-          {competencia.status}
+          {{ aberta: "Aberta", em_processamento: "Em processamento", encerrada: "Encerrada", arquivada: "Arquivada" }[competencia.status] ?? competencia.status}
         </Badge>
       </div>
 
-      <section className="rounded-lg border bg-card">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <KpiCard label="Unidades vinculadas" value={linksLoading || linksError ? "—" : totalUnidadesVinculadas} loading={linksLoading} iconTone="info" hint="Toque para ver todas" onClick={() => setStatusFiltro("todos")} pressed={statusFiltro === "todos"} />
+        <KpiCard label="Enviadas / em análise" value={linksLoading || linksError ? "—" : totalEnvios} loading={linksLoading} iconTone="primary" hint="Toque para filtrar" onClick={() => setStatusFiltro(statusFiltro === "enviadas_em_analise" ? "todos" : "enviadas_em_analise")} pressed={statusFiltro === "enviadas_em_analise"} />
+        <KpiCard label="Aprovadas" value={linksLoading || linksError ? "—" : totalAprovadas} loading={linksLoading} tone="success" iconTone="success" hint="Toque para filtrar" onClick={() => setStatusFiltro(statusFiltro === "aprovada" ? "todos" : "aprovada")} pressed={statusFiltro === "aprovada"} />
+      </div>
+      <p className="text-xs text-muted-foreground">Resumo dos vínculos das unidades nesta competência. O status da unidade não substitui a conferência de cada folha e setor.</p>
+      <div className="flex flex-wrap gap-2">
+        {has("frequencia.visualizar") && <Button asChild variant="outline" size="sm"><Link to="/frequencias" search={{ competenciaId: id, aba: "geral" }}>Consultar folhas desta competência</Link></Button>}
+        {has("frequencia.aprovar") && <Button asChild variant="outline" size="sm"><Link to="/aprovacoes" search={{ competencia: id, status: "pendentes", unidade: "todas", tipo: "todos", q: "", de: "", ate: "", pagina: 1, visao: "tabela" }}>Analisar envios</Link></Button>}
+      </div>
+      <section className="overflow-x-auto rounded-lg border bg-card">
         <div className="flex items-center justify-between border-b p-3">
-          <h2 className="font-medium">Unidades vinculadas ({vinculadas?.length ?? 0})</h2>
+          <h2 className="font-medium">Unidades vinculadas ({linksLoading || linksError ? "—" : (vinculadas?.length ?? 0)})</h2>
         </div>
-        {!vinculadas?.length ? (
+        <div className="flex flex-wrap gap-3 p-3">
+          <Input aria-label="Buscar unidade vinculada" placeholder="Unidade, sigla ou CNES…" className="max-w-sm" value={busca} onChange={event => setBusca(event.target.value)} />
+          <select aria-label="Filtrar status da unidade" className="h-9 rounded-md border bg-background px-2 text-sm" value={statusFiltro} onChange={event => setStatusFiltro(event.target.value)}><option value="todos">Todos os status</option><option value="enviadas_em_analise">Enviadas / em análise</option>{Object.entries(CU_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          <span className="self-center text-xs text-muted-foreground">{visiveis.length} vínculos exibidos</span>
+        </div>
+        <QueryFeedback loading={linksLoading} error={linksError} onRetry={retryLinks} label="as unidades vinculadas" />
+        {linksLoading || linksError ? null : !visiveis.length ? (
           <div className="p-6 text-center text-sm text-muted-foreground">
-            Nenhuma unidade vinculada.
+            Nenhuma unidade encontrada para os filtros.
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[640px] text-sm">
             <thead className="border-b bg-muted/40">
               <tr className="text-left">
                 <th className="p-3">Unidade</th>
@@ -189,8 +250,8 @@ function DetalhePage() {
               </tr>
             </thead>
             <tbody>
-              {vinculadas.map((v) => {
-                const u = unidades?.find((x) => x.id === v.unidade_id);
+              {visiveis.map((v) => {
+                const u = unidadeDe(v);
                 return (
                   <tr key={v.id} className="border-b last:border-0">
                     <td className="p-3">
@@ -211,6 +272,7 @@ function DetalhePage() {
                         : "—"}
                     </td>
                     <td className="p-3 text-right">
+                      {has("frequencia.visualizar") && <Button asChild size="sm" variant="outline" className="mr-2"><Link to="/frequencias" search={{ competenciaId: id, unidadeId: v.unidade_id, aba: "geral" }}>Folhas</Link></Button>}
                       {canGerenciar && !encerrada && v.status === "nao_iniciada" && (
                         <Button
                           size="sm"
@@ -229,7 +291,8 @@ function DetalhePage() {
         )}
       </section>
 
-      {canGerenciar && !encerrada && naoVinculadas.length > 0 && (
+      {canVincular && !encerrada && <QueryFeedback error={unidadesError} onRetry={retryUnidades} label="as unidades disponíveis para vincular" />}
+      {canVincular && !encerrada && !unidadesError && naoVinculadas.length > 0 && (
         <section className="rounded-lg border bg-card">
           <div className="flex items-center justify-between border-b p-3">
             <h2 className="font-medium">Vincular unidades ({naoVinculadas.length} disponíveis)</h2>
@@ -238,7 +301,7 @@ function DetalhePage() {
               disabled={selected.size === 0 || vincularMutation.isPending}
               onClick={() => vincularMutation.mutate(Array.from(selected))}
             >
-              Vincular selecionadas ({selected.size})
+              Vincular / restaurar selecionadas ({selected.size})
             </Button>
           </div>
           <div className="max-h-96 overflow-auto p-3 space-y-1">

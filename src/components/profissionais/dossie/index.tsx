@@ -30,6 +30,28 @@ import {
 } from "@/lib/dossie";
 import { Download, FileText, Search } from "lucide-react";
 
+/* ------------------------- Cabeçalho de seção ------------------------- */
+
+export function DossieSectionHeader({
+  eyebrow = "Ficha funcional",
+  title,
+  description,
+}: {
+  eyebrow?: string;
+  title: string;
+  description: string;
+}) {
+  return (
+    <header className="professional-detail-section-header">
+      <p className="professional-detail-section-eyebrow">{eyebrow}</p>
+      <div className="professional-detail-section-copy">
+        <h2>{title}</h2>
+        <p>{description}</p>
+      </div>
+    </header>
+  );
+}
+
 /* --------------------------- Cabeçalho Executivo -------------------------- */
 
 export type ProfHeaderData = {
@@ -58,16 +80,22 @@ function initials(name: string) {
 
 export function ProfissionalHeader({ p }: { p: ProfHeaderData }) {
   return (
-    <Card className="p-4">
-      <div className="flex flex-wrap items-start gap-4">
-        <Avatar className="h-16 w-16">
-          <AvatarFallback className="text-lg font-semibold">
+    <Card
+      role="region"
+      aria-label="Identificação funcional do profissional"
+      className="professional-detail-header border-border/70 p-4 shadow-sm sm:p-5"
+    >
+      <div className="flex flex-col items-start gap-4 sm:flex-row">
+        <Avatar className="h-16 w-16 shrink-0 border-2 border-background shadow-sm sm:h-[4.5rem] sm:w-[4.5rem]">
+          <AvatarFallback className="text-lg font-bold">
             {initials(p.nome_social || p.nome_completo || "?")}
           </AvatarFallback>
         </Avatar>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="truncate text-lg font-semibold">{p.nome_social || p.nome_completo}</h2>
+            <h1 className="break-words text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+              {p.nome_social || p.nome_completo}
+            </h1>
             {p.status && <StatusBadge domain="profissional" value={p.status} />}
             {p.situacao_funcional && (
               <Badge variant="outline" className="capitalize">
@@ -75,38 +103,76 @@ export function ProfissionalHeader({ p }: { p: ProfHeaderData }) {
               </Badge>
             )}
           </div>
-          <div className="mt-1 grid grid-cols-2 gap-x-6 gap-y-1 text-sm text-muted-foreground md:grid-cols-4">
-            {p.matricula && <span>Mat.: {p.matricula}</span>}
-            {p.cpf && <span>CPF: {formatCPF(p.cpf)}</span>}
-            {p.cargo?.nome && <span>Cargo: {p.cargo.nome}</span>}
-            {p.funcao?.nome && <span>Função: {p.funcao.nome}</span>}
+          {p.nome_social && p.nome_social !== p.nome_completo && (
+            <p className="mt-1 text-xs text-muted-foreground">Nome de registro: {p.nome_completo}</p>
+          )}
+          <div className="professional-detail-header-meta mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+            {p.matricula && (
+              <div className="professional-detail-header-meta-item">
+                <span>Matrícula</span>
+                <strong>{p.matricula}</strong>
+              </div>
+            )}
+            {p.cpf && (
+              <div className="professional-detail-header-meta-item">
+                <span>CPF</span>
+                <strong>{formatCPF(p.cpf)}</strong>
+              </div>
+            )}
+            {p.cargo?.nome && (
+              <div className="professional-detail-header-meta-item">
+                <span>Cargo</span>
+                <strong>{p.cargo.nome}</strong>
+              </div>
+            )}
+            {p.funcao?.nome && (
+              <div className="professional-detail-header-meta-item">
+                <span>Função</span>
+                <strong>{p.funcao.nome}</strong>
+              </div>
+            )}
             {p.unidade && (
-              <span>
-                Unidade:{" "}
-                <Link
-                  to="/unidades/$id"
-                  params={{ id: p.unidade.id }}
-                  className="text-primary hover:underline"
-                >
-                  {p.unidade.sigla ?? p.unidade.nome}
-                </Link>
-              </span>
+              <div className="professional-detail-header-meta-item">
+                <span>Unidade</span>
+                <strong>
+                  <Link
+                    to="/unidades/$id"
+                    params={{ id: p.unidade.id }}
+                    className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {p.unidade.sigla ?? p.unidade.nome}
+                  </Link>
+                </strong>
+              </div>
             )}
             {p.setor && (
-              <span>
-                Setor:{" "}
-                <Link
-                  to="/setores/$id"
-                  params={{ id: p.setor.id }}
-                  className="text-primary hover:underline"
-                >
-                  {p.setor.nome}
-                </Link>
-              </span>
+              <div className="professional-detail-header-meta-item">
+                <span>Setor</span>
+                <strong>
+                  <Link
+                    to="/setores/$id"
+                    params={{ id: p.setor.id }}
+                    className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {p.setor.nome}
+                  </Link>
+                </strong>
+              </div>
             )}
-            {p.vinculo?.nome && <span>Vínculo: {p.vinculo.nome}</span>}
-            <span>Admissão: {formatDate(p.data_admissao)}</span>
-            <span>Tempo de serviço: {formatTempoServico(p.data_admissao)}</span>
+            {p.vinculo?.nome && (
+              <div className="professional-detail-header-meta-item">
+                <span>Vínculo</span>
+                <strong>{p.vinculo.nome}</strong>
+              </div>
+            )}
+            <div className="professional-detail-header-meta-item">
+              <span>Admissão</span>
+              <strong>{formatDate(p.data_admissao)}</strong>
+            </div>
+            <div className="professional-detail-header-meta-item">
+              <span>Tempo de serviço</span>
+              <strong>{formatTempoServico(p.data_admissao)}</strong>
+            </div>
           </div>
         </div>
       </div>
@@ -443,13 +509,14 @@ export function DossieToolbar({
   onExport: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="relative flex-1 min-w-[200px]">
+    <div role="search" aria-label="Pesquisar eventos do dossiê" className="professional-detail-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+      <div className="relative min-w-[200px] flex-1">
         <Search className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={filtro}
           onChange={(e) => onFiltroChange(e.target.value)}
-          placeholder="Pesquisar no dossiê (movimentação, competência, motivo…)"
+          aria-label="Pesquisar eventos na linha do tempo por tipo ou motivo"
+          placeholder="Pesquisar eventos por tipo ou motivo…"
           className="pl-8"
         />
       </div>

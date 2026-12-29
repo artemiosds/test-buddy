@@ -6,6 +6,9 @@ import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-rel
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
 import { CardAniversariantes } from "@/components/dashboard/CardAniversariantes";
 import { CentralComandoWidget } from "@/components/dashboard/CentralComandoWidget";
+import { PainelPrazosMes } from "@/components/dashboard/PainelPrazosMes";
+import { AvisosUteisPerfil } from "@/components/dashboard/AvisosUteisPerfil";
+import { useNavigate } from "@tanstack/react-router";
 
 import { 
   Users, 
@@ -40,6 +43,8 @@ const COLORS = [
 ];
 
 export function DashboardClassico() {
+  const navigate = useNavigate();
+  const irProfissionais = (situacao?: string) => navigate({ to: "/profissionais", search: (situacao ? { situacao } : {}) as never });
   const { unidadePadraoId, isGlobal, isMaster } = useUnitScope();
   const a = useAnalytics({ unidadeId: isGlobal ? undefined : unidadePadraoId });
   
@@ -71,8 +76,8 @@ export function DashboardClassico() {
   return (
     <div className="space-y-8 p-4 md:p-6 animate-in fade-in duration-500">
       <PageHeader 
-        title="Visão Geral do Sistema" 
-        description="Resumo simplificado dos principais indicadores de gestão."
+        title="Central de Comando" 
+        description="Ações prioritárias, andamento das folhas e panorama da rede em um só lugar."
         actions={
           <BotaoRelatorioAbnt
             label="Imprimir PDF (ABNT)"
@@ -134,18 +139,31 @@ export function DashboardClassico() {
         }
       />
 
+      <AvisosUteisPerfil />
       <CentralComandoWidget />
+      <PainelPrazosMes />
       <CardAniversariantes />
 
+      <section aria-labelledby="panorama-profissionais" className="space-y-4">
+        <div className="border-b border-border pb-2">
+          <h2 id="panorama-profissionais" className="text-lg font-semibold tracking-tight text-foreground">
+            Panorama de profissionais
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isGlobal
+              ? "Indicadores estruturais da rede completa, complementares à Central de Comando."
+              : "Indicadores estruturais da unidade selecionada. A Central de Comando considera todas as unidades autorizadas no seu perfil."}
+          </p>
+        </div>
 
-
-      {/* Cards de Indicadores no Topo */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {/* Cards de Indicadores */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard
           label="Total de Profissionais"
           value={n(kpis.total || a.totalProfessionals.data)}
           loading={a.totalProfessionals.isLoading || isLoading}
           icon={<Users className="h-4 w-4" />}
+          onClick={() => irProfissionais()}
         />
         <KpiCard
           label="Ativos"
@@ -154,6 +172,7 @@ export function DashboardClassico() {
           loading={isLoading}
           tone="success"
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => irProfissionais("ativos")}
         />
         <KpiCard
           label="Disponível p/ Escala"
@@ -162,6 +181,7 @@ export function DashboardClassico() {
           loading={isLoading}
           iconTone="info"
           icon={<Calendar className="h-4 w-4" />}
+          onClick={() => irProfissionais("disponivel")}
         />
         <KpiCard
           label="Afastados"
@@ -170,6 +190,7 @@ export function DashboardClassico() {
           loading={isLoading}
           tone="warning"
           icon={<UserMinus className="h-4 w-4" />}
+          onClick={() => irProfissionais("afastados")}
         />
         <KpiCard
           label="Unidades Ativas"
@@ -177,7 +198,7 @@ export function DashboardClassico() {
           loading={a.totalUnidades.isLoading}
           iconTone="info"
           icon={<Building2 className="h-4 w-4" />}
-          onClick={() => window.location.href = "/unidades"}
+          onClick={() => navigate({ to: "/unidades" })}
         />
       </div>
 
@@ -345,6 +366,7 @@ export function DashboardClassico() {
           </div>
         </div>
       </div>
+      </section>
     </div>
   );
 }

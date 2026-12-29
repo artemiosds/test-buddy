@@ -1,5 +1,6 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { SeloAssinaturaInstitucional } from "@/components/assinaturas/selo-assinatura-institucional";
+import { KpiCard } from "@/components/shared/KpiCard";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -60,7 +61,7 @@ const PERFIS_ELEGIVEIS_PESSOAL = [
   "COORDENADOR",
 ];
 
-export const Route = createFileRoute("/_authenticated/assinaturas")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/assinaturas")({ 
   component: AssinaturasPage,
 });
 
@@ -171,7 +172,7 @@ function AssinaturasPage() {
 
 function PendentesTab() {
   const qc = useQueryClient();
-  const { data: dash } = useQuery({
+  const { data: dash, isLoading: dashLoading, isError: dashError, refetch: refetchDash } = useQuery({
     queryKey: ["assinatura-dashboard"],
     queryFn: async () => {
       const { data, error } = await supabase.rpc("assinatura_dashboard");
@@ -185,7 +186,7 @@ function PendentesTab() {
     },
   });
 
-  const { data: pendentes, isLoading } = useQuery({
+  const { data: pendentes, isLoading, isError, refetch } = useQuery({
     queryKey: ["assinatura-pendentes"],
     queryFn: async () => {
       const { data, error } = await supabase.rpc("assinatura_pendentes");
@@ -221,23 +222,28 @@ function PendentesTab() {
       <div className="grid gap-3 md:grid-cols-4">
         <KPI
           label="Elegíveis"
-          value={dash?.total_elegiveis ?? 0}
+          value={dashError ? "—" : (dash?.total_elegiveis ?? 0)}
           icon={<ShieldCheck className="h-4 w-4 text-primary" />}
+          loading={dashLoading}
         />
         <KPI
           label="Com assinatura"
-          value={dash?.com_assinatura ?? 0}
+          value={dashError ? "—" : (dash?.com_assinatura ?? 0)}
           icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+          loading={dashLoading}
         />
         <KPI
           label="Pendentes"
-          value={dash?.pendentes ?? 0}
+          value={dashError ? "—" : (dash?.pendentes ?? 0)}
           icon={<AlertCircle className="h-4 w-4 text-amber-600" />}
+          loading={dashLoading}
+          onClick={() => document.getElementById("assinatura-pendentes-lista")?.scrollIntoView({ behavior: "smooth", block: "start" })}
         />
         <KPI
-          label="Vencendo em 30d"
-          value={dash?.expirando_30d ?? 0}
+          label="Vencendo em 30 dias"
+          value={dashError ? "—" : (dash?.expirando_30d ?? 0)}
           icon={<AlertCircle className="h-4 w-4 text-red-600" />}
+          loading={dashLoading}
         />
       </div>
 
@@ -251,7 +257,9 @@ function PendentesTab() {
         </Button>
       </div>
 
-      <div className="border rounded-lg overflow-hidden">
+      <QueryFeedback error={dashError} onRetry={refetchDash} label="o resumo de assinaturas" />
+      <QueryFeedback error={isError} onRetry={refetch} label="os usuários pendentes de assinatura" />
+      <div id="assinatura-pendentes-lista" className="border rounded-lg overflow-hidden scroll-mt-24">
         <table className="w-full text-sm">
           <thead className="bg-muted/50">
             <tr>
@@ -268,10 +276,16 @@ function PendentesTab() {
                   Carregando…
                 </td>
               </tr>
+            ) : isError ? (
+              <tr>
+                <td colSpan={4} className="p-6 text-center text-muted-foreground">
+                  Não foi possível carregar os pendentes.
+                </td>
+              </tr>
             ) : (pendentes ?? []).length === 0 ? (
               <tr>
                 <td colSpan={4} className="p-6 text-center text-muted-foreground">
-                  Nenhum usuário pendente 🎉
+                  Nenhum usuário pendente.
                 </td>
               </tr>
             ) : (
@@ -300,16 +314,8 @@ function PendentesTab() {
   );
 }
 
-function KPI({ label, value, icon }: { label: string; value: number; icon: React.ReactNode }) {
-  return (
-    <div className="border rounded-lg p-4 bg-card">
-      <div className="flex items-center justify-between">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        {icon}
-      </div>
-      <div className="text-2xl font-semibold mt-2">{value}</div>
-    </div>
-  );
+function KPI({ label, value, icon, loading, onClick }: { label: string; value: number | string; icon: React.ReactNode; loading?: boolean; onClick?: () => void }) {
+  return <KpiCard label={label} value={value} icon={icon} loading={loading} onClick={onClick} hint={onClick ? "Toque para ver a lista" : undefined} />;
 }
 
 function CadastroTab({
@@ -363,7 +369,7 @@ function CadastroTab({
     },
   });
 
-  const { data: rows, isLoading } = useQuery({
+  const { data: rows, isLoading, isError, refetch } = useQuery({
     queryKey: ["assinaturas-list"],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -491,12 +497,13 @@ function CadastroTab({
         )}
       </div>
 
+      <QueryFeedback error={isError} onRetry={refetch} label="as assinaturas institucionais" />
       <div className="rounded-lg border bg-card overflow-x-auto">
         {isLoading ? (
           <div className="p-8 text-center text-sm text-muted-foreground">Carregando...</div>
-        ) : !filteredRows.length ? (
+        ) : isError ? null : !filteredRows.length ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
-            Nenhuma assinatura cadastrada.
+            Nenhuma assinatura cadastrada para este filtro.
           </div>
         ) : (
           <table className="w-full text-sm">
@@ -1157,13 +1164,14 @@ function RegrasTab() {
     },
   });
 
-  const { data: regras, isLoading } = useQuery({
+  const { data: regras, isLoading, isError, refetch } = useQuery({
     queryKey: ["assinatura-regras", tab],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("assinatura_documento_regras")
         .select("*, secretarias:secretaria_id(nome)")
         .eq("tipo_documento", tab)
+        .is("deleted_at" as never, null)
         .order("secretaria_id", { ascending: true, nullsFirst: true })
         .order("ordem", { ascending: true });
       if (error) throw error;
@@ -1186,14 +1194,19 @@ function RegrasTab() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  // Arquivar (soft-delete): regra sai do cadastro com ativa=false e o
+  // registro fica preservado para auditoria; nada e apagado.
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("assinatura_documento_regras").delete().eq("id", id);
+      const { error } = await supabase
+        .from("assinatura_documento_regras")
+        .update({ deleted_at: new Date().toISOString(), ativa: false } as never)
+        .eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["assinatura-regras"] });
-      toast.success("Regra removida");
+      toast.success("Regra arquivada");
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -1216,10 +1229,11 @@ function RegrasTab() {
         </Button>
       </div>
 
+      <QueryFeedback error={isError} onRetry={refetch} label="as regras de assinatura" />
       <div className="rounded-lg border bg-card overflow-x-auto">
         {isLoading ? (
           <div className="p-8 text-center text-sm text-muted-foreground">Carregando...</div>
-        ) : !regras?.length ? (
+        ) : isError ? null : !regras?.length ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
             Nenhuma regra cadastrada para este tipo de documento.
           </div>
@@ -1279,9 +1293,10 @@ function RegrasTab() {
                           onClick={() => {
                             void (async () => {
                               const ok = await askConfirm({
-                                title: "Remover esta regra?",
+                                title: "Arquivar esta regra?",
+                                description: "Ela deixa de valer e sai do cadastro, mas o registro é preservado.",
                                 tone: "destructive",
-                                confirmLabel: "Remover",
+                                confirmLabel: "Arquivar",
                               });
                               if (ok) remove.mutate(r.id);
                             })();

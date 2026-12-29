@@ -144,7 +144,8 @@ export function montarPlanilhaHmo(
       insalubridade,
       numero(l.hora_extra_50),
       numero(l.adicional_noturno),
-      numero(l.plantao) + numero(l.sobreaviso),
+      // Linhas calculadas já consolidam plantão + sobreaviso em plantao.
+      numero(l.plantao),
       comFormulas ? { f: `F${r}+G${r}+H${r}+I${r}+J${r}` } : numero(l.total_proventos),
       comFormulas ? { f: `K${r}*5%` } : numero(primeiro(l, "iss", "total_descontos")),
       numero(primeiro(l, "incentivo", "auxilio_financeiro")),
@@ -189,7 +190,7 @@ export const HMO_SAUDE: ImportTemplateConfig = {
     "INCENTIVO: exclusivo de enfermeiro(a) = R$ 2.068,79",
     "BRUTO = BASE + INSALUBRIDADE + H.E. + AD.NOTURNO + PLANTÃO E SOBREAVISO",
     "ISS = BRUTO × 5%",
-    "TOTAL (última coluna) = SOMA(H.E.; PLANTÃO E SOBREAVISO; INCENTIVO)",
+    "TOTAL (última coluna) = SOMA(H.E.; INCENTIVO)",
     "Planilha exportada mantém as fórmulas vivas nas colunas G (técnicos), K, L e N",
     "NOME, LOTAÇÃO e CARGO em caixa alta; C.P.F. formatado 000.000.000-00",
   ],

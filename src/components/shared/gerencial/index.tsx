@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Filter as FilterIcon,
 } from "lucide-react";
+import { ReviewNavigation, type ReviewNavigationProps } from "@/components/frequencias/review-navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { StatusBadge } from "@/components/shared";
 import { cn } from "@/lib/utils";
+import { segmentosDestaque } from "@/lib/frequency-grid-bulk";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import {
@@ -202,10 +204,17 @@ export function ProfissionalNomeCell({
   prof,
   onOpenDossie,
   secondary,
+  showAlerts = true,
+  tooltipMeta,
+  destaqueBusca,
 }: {
   prof: ProfConferencia;
   onOpenDossie?: (p: ProfConferencia) => void;
   secondary?: ReactNode;
+  showAlerts?: boolean;
+  tooltipMeta?: ReactNode;
+  /** Termo da busca da grade: destaca a ocorrência no nome (sem acento/caixa). */
+  destaqueBusca?: string;
 }) {
   const alertas = derivarAlertas(prof);
   return (
@@ -216,6 +225,8 @@ export function ProfissionalNomeCell({
             type="button"
             onClick={() => onOpenDossie?.(prof)}
             className="text-left"
+            aria-label={`Abrir dossiê funcional de ${prof.nome ?? "profissional"}`}
+            title="Abrir dossiê funcional"
             style={{
               color: "#2563EB",
               fontWeight: 600,
@@ -226,7 +237,17 @@ export function ProfissionalNomeCell({
             }}
           >
             <div style={{ color: "#2563EB", fontWeight: 600, textDecoration: "underline" }}>
-              {prof.nome ?? "—"}
+              {destaqueBusca?.trim()
+                ? segmentosDestaque(prof.nome ?? "—", destaqueBusca).map((segmento, indice) =>
+                    segmento.destaque ? (
+                      <mark key={indice} className="rounded-sm bg-amber-300/70 px-px text-inherit dark:bg-amber-400/40">
+                        {segmento.texto}
+                      </mark>
+                    ) : (
+                      <span key={indice}>{segmento.texto}</span>
+                    ),
+                  )
+                : (prof.nome ?? "—")}
             </div>
             {secondary && (
               <div
@@ -236,9 +257,9 @@ export function ProfissionalNomeCell({
                 {secondary}
               </div>
             )}
-            {alertas.length > 0 && (
-              <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
-                <AlertTriangle className="h-3 w-3" />
+            {showAlerts && alertas.length > 0 && (
+              <div className="frequency-sheet-professional-alert">
+                <AlertTriangle className="h-3 w-3 shrink-0" />
                 {alertas.length} pendência{alertas.length > 1 ? "s" : ""} cadastral
                 {alertas.length > 1 ? "is" : ""}
               </div>
@@ -254,6 +275,7 @@ export function ProfissionalNomeCell({
             {prof.cpf && <div>CPF: {prof.cpf}</div>}
             {prof.cargo && <div>Cargo: {prof.cargo}</div>}
             {prof.setor && <div>Setor: {prof.setor}</div>}
+            {tooltipMeta && <div>Unidade: {tooltipMeta}</div>}
             <div>Situação: {SITUACAO_LABEL[derivarSituacao(prof)]}</div>
             {alertas.length > 0 && (
               <div className="mt-1 border-t pt-1 text-amber-600">
@@ -487,7 +509,9 @@ function SituacaoProfissionalEditor({
   prof,
   canEdit,
   onSaved,
+  onStateChange,
 }: {
+  onStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
   prof: ProfConferencia;
   canEdit: boolean;
   onSaved: (situacao: string, inicio: string | null, fim: string | null) => void;
@@ -507,11 +531,12 @@ function SituacaoProfissionalEditor({
     sit !== atual ||
     (periodo && (ini !== (prof.situacao_data_inicio ?? "") || fim !== (prof.situacao_data_fim ?? ""))) ||
     (!periodo && (!!prof.situacao_data_inicio || !!prof.situacao_data_fim));
+  useEffect(() => { onStateChange?.({ dirty: mudou, busy: saving }); }, [mudou, saving, onStateChange]);
   const field: CSSProperties = {
-    color: "#0F172A", background: "#FFFFFF", border: "1px solid #94A3B8",
+    color: "var(--foreground)", background: "var(--background)", border: "1px solid var(--border)",
     borderRadius: 6, padding: "6px 10px", fontSize: 13, width: "100%",
   };
-  const lbl: CSSProperties = { color: "#475569", fontSize: 11, fontWeight: 700, textTransform: "uppercase" };
+  const lbl: CSSProperties = { color: "var(--muted-foreground)", fontSize: 11, fontWeight: 700, textTransform: "uppercase" };
 
   async function salvar() {
     if (periodo && (!ini || !fim)) {
@@ -597,7 +622,15 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
   anexosSlot,
   canEditSituacao,
   onSituacaoSalva,
+  navigation,
+  canViewProfile = false,
+  onBeforeClose,
+  historySlot,
 }: {
+  navigation?: ReviewNavigationProps;
+  canViewProfile?: boolean;
+  onBeforeClose?: () => Promise<boolean>;
+  historySlot?: ReactNode;
   canEditSituacao?: boolean;
   onSituacaoSalva?: (situacao: string, inicio: string | null, fim: string | null) => void;
   prof: ProfConferencia | null;
@@ -616,38 +649,73 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
   /** Área de anexos de comprovação, exibida ao lado da justificativa. */
   anexosSlot?: ReactNode;
 }) {
+  const [moving, setMoving] = useState(false);
+  const [situacaoState, setSituacaoState] = useState({ dirty: false, busy: false });
+  useEffect(() => { setSituacaoState({ dirty: false, busy: false }); }, [prof?.id]);
+  const busy = !!saving || moving || situacaoState.busy;
+  const confirmSituation = () => !situacaoState.dirty || window.confirm("Há alterações na situação funcional ainda não aplicadas. Continuar sem aplicar essas alterações ao cadastro?");
+  const close = (value: boolean) => {
+    if (busy) return;
+    if (value) {
+      onOpenChange(true);
+      return;
+    }
+    if (!confirmSituation()) return;
+    if (!onBeforeClose) {
+      onOpenChange(false);
+      return;
+    }
+
+    // Keep the editor mounted until the serial autosave queue is confirmed.
+    setMoving(true);
+    void onBeforeClose()
+      .then((saved) => {
+        if (saved) onOpenChange(false);
+      })
+      .catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Não foi possível confirmar o salvamento. O modal foi mantido aberto.");
+      })
+      .finally(() => setMoving(false));
+  };
   if (!prof) return null;
   const situ = derivarSituacao(prof);
   const overrideSituacao = overrideSituacaoFolha(prof);
   const readOnlyStyle: CSSProperties = {
-    color: "#0F172A",
+    color: "var(--foreground)",
     fontWeight: 500,
-    background: "#F1F5F9",
-    border: "1px solid #CBD5E1",
+    background: "var(--muted)",
+    border: "1px solid var(--border)",
     borderRadius: 6,
     padding: "6px 10px",
     fontSize: 13,
   };
   const labelStyle: CSSProperties = {
-    color: "#475569",
+    color: "var(--muted-foreground)",
     fontSize: 11,
     fontWeight: 700,
     textTransform: "uppercase",
     letterSpacing: "0.04em",
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle style={{ color: "#0F172A", fontWeight: 700 }}>
+          {navigation && navigation.position > 0 && (
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              Servidor {String(navigation.position).padStart(2, "0")} — Profissional {navigation.position} de {navigation.total}
+            </p>
+          )}
+          <DialogTitle style={{ color: "var(--foreground)", fontWeight: 700 }}>
             Editar folha — {prof.nome ?? "Profissional"}
           </DialogTitle>
           <DialogDescription>
-            Preencha os campos da folha do profissional. Alterações são gravadas ao clicar em{" "}
-            <strong>Salvar Alterações</strong>.
+            Os lançamentos acompanham o salvamento automático da folha. <strong>Salvar Alterações</strong> confirma a gravação antes de fechar.
           </DialogDescription>
         </DialogHeader>
 
+        {navigation && <ReviewNavigation navigation={{ ...navigation, move: async direction => { if (confirmSituation()) await navigation.move(direction); } }}
+          disabled={busy} nextLabel={canEdit ? "Salvar e próximo" : "Próximo"}
+          itemLabel="Profissional" onBusyChange={setMoving} />}
         <div className="mt-2 space-y-4">
           {/* Dados pessoais / vínculo (somente leitura) */}
           <section>
@@ -672,15 +740,19 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
             <div className="mt-2 flex items-center gap-2">
               <SituacaoBadge prof={prof} />
               <ElegibilidadePisoBadge prof={prof} />
-              <span className="text-[11px] text-slate-500">Situação: {SITUACAO_LABEL[situ]}</span>
+              <span className="text-[11px] text-muted-foreground">Situação: {SITUACAO_LABEL[situ]}</span>
             </div>
+            {canViewProfile && <div className="mt-3"><Button asChild size="sm" variant="outline"><Link to="/profissionais/$id" params={{ id: prof.id }}>Abrir histórico e documentos</Link></Button></div>}
           </section>
+
+          {historySlot}
 
           {onSituacaoSalva && (
             <SituacaoProfissionalEditor
               prof={prof}
-              canEdit={!!canEditSituacao}
+              canEdit={!!canEditSituacao && !busy}
               onSaved={onSituacaoSalva}
+              onStateChange={setSituacaoState}
             />
           )}
 
@@ -692,13 +764,13 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
               </div>
               <select
                 value={statusValue ?? "rascunho"}
-                disabled={!canEdit || !canEditStatus}
+                disabled={!canEdit || !canEditStatus || busy}
                 onChange={(e) => { if (canEdit && canEditStatus) onStatusChange(e.target.value); }}
                 style={{
-                  color: "#0F172A",
+                  color: "var(--foreground)",
                   fontWeight: 600,
-                  background: "#FFFFFF",
-                  border: "1px solid #94A3B8",
+                  background: "var(--background)",
+                  border: "1px solid var(--border)",
                   borderRadius: 6,
                   padding: "8px 10px",
                   fontSize: 13,
@@ -762,10 +834,10 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
                       disabled
                       title={overrideSituacao}
                       style={{
-                        color: "#475569",
+                        color: "var(--muted-foreground)",
                         fontWeight: 600,
-                        background: "#F1F5F9",
-                        border: "1px solid #CBD5E1",
+                        background: "var(--muted)",
+                        border: "1px solid var(--border)",
                         borderRadius: 6,
                         fontSize: 12,
                         textAlign: "right",
@@ -775,7 +847,7 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
                     <CampoFolhaInput
                       id={`edm-${c.key}`}
                       value={linha ? (linha as any)[c.key] : ""}
-                      disabled={!canEdit}
+                      disabled={!canEdit || busy}
                       destaque={c.group === "sms"}
                       onChange={(v) => onChangeCampo(c.key, v)}
                     />
@@ -795,13 +867,13 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
               <Textarea
                 id="edm-obs"
                 rows={3}
-                disabled={!canEdit}
+                disabled={!canEdit || busy}
                 value={String(linha?.observacoes ?? "")}
                 onChange={(e) => onChangeCampo("observacoes", e.target.value)}
                 style={{
-                  color: "#0F172A",
-                  background: "#FFFFFF",
-                  border: "1px solid #94A3B8",
+                  color: "var(--foreground)",
+                  background: "var(--background)",
+                  border: "1px solid var(--border)",
                   borderRadius: 6,
                   fontSize: 13,
                 }}
@@ -816,18 +888,18 @@ export function ProfissionalEdicaoModal<L extends Record<string, any>>({
           <Button
             type="button"
             variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={saving}
+            onClick={() => close(false)}
+            disabled={busy}
           >
-            Cancelar
+            Fechar
           </Button>
           <Button
             type="button"
-            onClick={() => onSave()}
-            disabled={!canEdit || saving}
+            onClick={() => { if (!busy && confirmSituation()) void Promise.resolve(onSave()).catch(() => { /* The caller reports the saving error and keeps the dialog open. */ }); }}
+            disabled={!canEdit || busy}
             style={{
               backgroundColor: "#10B981",
-              color: "#FFFFFF",
+              color: "var(--background)",
               fontWeight: 700,
               borderRadius: 6,
             }}
@@ -893,10 +965,10 @@ function CampoFolhaInput({
         // Sem normalização numérica forçada no Blur para evitar ".00"
       }}
       style={{
-        color: "#0F172A",
+        color: "var(--foreground)",
         fontWeight: 600,
-        background: destaque ? "#FEF9C3" : "#FFFFFF",
-        border: "1px solid #94A3B8",
+        background: destaque ? "color-mix(in oklab, var(--warning) 15%, var(--background))" : "var(--background)",
+        border: "1px solid var(--border)",
         borderRadius: 6,
         fontSize: 13,
         textAlign: "right",

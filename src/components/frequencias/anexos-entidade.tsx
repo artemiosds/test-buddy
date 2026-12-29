@@ -200,79 +200,90 @@ export function AnexosEntidade({
     }
   }
 
-  const labelStyle = {
-    color: "#475569",
-    fontSize: 11,
-    fontWeight: 700,
-    textTransform: "uppercase" as const,
-    letterSpacing: "0.04em",
-  };
-
   return (
-    <section>
-      <div style={labelStyle} className="mb-2 flex items-center gap-1">
-        <Paperclip className="h-3.5 w-3.5" /> {titulo}
+    <section className="space-y-3" aria-label={titulo}>
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+          <Paperclip className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="truncate text-sm font-semibold text-foreground">{titulo}</h3>
+          <p className="text-xs text-muted-foreground">
+            {anexos ? anexos.length + " documento(s) anexado(s)" : "Documentos vinculados à folha"}
+          </p>
+        </div>
       </div>
 
       {!alvoId ? (
-        <p className="rounded-md border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-600">
+        <p className="rounded-xl border border-dashed border-border bg-muted/25 p-3 text-xs leading-relaxed text-muted-foreground">
           {mensagemSemEntidade}
         </p>
       ) : (
-        <div className="space-y-2">
-          <div className="rounded-md border border-slate-300">
+        <div className="space-y-3">
+          <div className="overflow-hidden rounded-xl border border-border/70 bg-card" aria-busy={isFetching}>
             {isFetching && !anexos ? (
-              <div className="flex items-center gap-2 p-3 text-xs text-slate-500">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Carregando anexos…
+              <div role="status" className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" /> Carregando anexos…
               </div>
             ) : !anexos?.length ? (
-              <p className="p-3 text-xs text-slate-500">Nenhum documento anexado.</p>
+              <div className="flex items-center gap-3 p-4">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-xs font-medium text-foreground">Nenhum documento anexado</p>
+                  <p className="text-[11px] text-muted-foreground">Os arquivos enviados para esta folha aparecerão aqui.</p>
+                </div>
+              </div>
             ) : (
-              <ul className="divide-y divide-slate-200">
+              <ul className="divide-y divide-border/60">
                 {anexos.map((a) => (
-                  <li key={a.id} className="flex items-center gap-2 p-2">
-                    {a.mime_type === "application/pdf" ? (
-                      <FileText className="h-4 w-4 shrink-0 text-slate-500" />
-                    ) : (
-                      <ImageIcon className="h-4 w-4 shrink-0 text-slate-500" />
-                    )}
+                  <li key={a.id} className="flex flex-col gap-2.5 p-3 transition-colors hover:bg-muted/20 sm:flex-row sm:items-center">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                      {a.mime_type === "application/pdf" ? (
+                        <FileText className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-slate-800">{a.nome}</div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="truncate text-xs font-semibold text-foreground" title={a.nome}>{a.nome}</div>
+                      <div className="text-[11px] leading-relaxed text-muted-foreground">
                         {formatarBytes(a.tamanho_bytes)}
-                        {a.created_at
-                          ? ` · ${new Date(a.created_at).toLocaleDateString("pt-BR")}`
-                          : ""}
-                        {a.enviado_por ? ` · ${a.enviado_por}` : ""}
+                        {a.created_at ? " · " + new Date(a.created_at).toLocaleDateString("pt-BR") : ""}
+                        {a.enviado_por ? " · " + a.enviado_por : ""}
                       </div>
                     </div>
-                    {a.url ? (
-                      <Button asChild variant="outline" size="sm" className="h-7 text-xs">
-                        <a href={a.url} target="_blank" rel="noreferrer">
-                          Ver
-                        </a>
-                      </Button>
-                    ) : (
-                      <span
-                        className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700"
-                        title="O arquivo não está mais no armazenamento."
-                      >
-                        Arquivo indisponível
-                      </span>
-                    )}
-                    {canEdit && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-destructive"
-                        disabled={mRemover.isPending}
-                        onClick={() => mRemover.mutate(a.id)}
-                        aria-label={`Remover ${a.nome}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
+                    <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+                      {a.url ? (
+                        <Button asChild variant="outline" size="sm" className="h-9 flex-1 rounded-lg text-xs sm:flex-none">
+                          <a href={a.url} target="_blank" rel="noreferrer" aria-label={"Abrir " + a.nome + " em nova aba"}>
+                            Ver documento
+                          </a>
+                        </Button>
+                      ) : (
+                        <span
+                          className="inline-flex min-h-8 flex-1 items-center rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-2.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 sm:flex-none"
+                          title="O arquivo não está mais no armazenamento."
+                        >
+                          Arquivo indisponível
+                        </span>
+                      )}
+                      {canEdit && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-9 w-9 shrink-0 rounded-lg text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          disabled={mRemover.isPending}
+                          onClick={() => mRemover.mutate(a.id)}
+                          aria-label={"Remover " + a.nome}
+                          title={"Remover " + a.nome}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -280,13 +291,14 @@ export function AnexosEntidade({
           </div>
 
           {canEdit && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col gap-2 rounded-xl border border-dashed border-border/70 bg-muted/15 p-3 sm:flex-row sm:items-center sm:justify-between">
               <input
                 ref={inputRef}
                 type="file"
                 multiple
                 accept={ANEXO_ACCEPT}
                 className="hidden"
+                aria-label="Selecionar documentos para anexar"
                 onChange={(e) => enviarArquivos(e.target.files)}
               />
               <Button
@@ -294,6 +306,7 @@ export function AnexosEntidade({
                 variant="outline"
                 size="sm"
                 disabled={enviando}
+                className="h-10 w-full rounded-lg sm:w-auto"
                 onClick={() => inputRef.current?.click()}
               >
                 {enviando ? (
@@ -303,72 +316,78 @@ export function AnexosEntidade({
                 )}
                 {enviando ? "Enviando…" : "Anexar documento"}
               </Button>
-              <span className="text-[11px] text-slate-500">
-                PDF, JPG, PNG ou WEBP — até 10 MB por arquivo.
+              <span className="text-[11px] leading-relaxed text-muted-foreground">
+                PDF, JPG, PNG ou WEBP · Até 10 MB por arquivo.
               </span>
             </div>
           )}
 
           {podeVerLixeira && (
-            <div className="rounded-md border border-dashed border-slate-300 bg-slate-50">
+            <div className="overflow-hidden rounded-xl border border-dashed border-border/70 bg-muted/15">
               <button
                 type="button"
-                className="flex w-full items-center gap-1 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600"
+                aria-expanded={verLixeira}
+                className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 onClick={() => setVerLixeira((v) => !v)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {verLixeira ? "Ocultar lixeira" : "Ver removidos (lixeira)"}
               </button>
               {verLixeira && (
-                <div className="border-t border-slate-200 px-3 py-2">
+                <div className="border-t border-border/70 px-3 py-2.5">
                   {carregandoLixeira && !removidos ? (
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Carregando…
+                    <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> Carregando lixeira…
                     </div>
                   ) : !removidos?.length ? (
-                    <p className="text-xs text-slate-500">Nenhum anexo removido.</p>
+                    <p className="py-1 text-xs text-muted-foreground">Nenhum anexo removido.</p>
                   ) : (
-                    <ul className="divide-y divide-slate-200">
+                    <ul className="divide-y divide-border/60">
                       {removidos.map((a) => (
-                        <li key={a.id} className="flex items-center gap-2 py-2">
-                          {a.mime_type === "application/pdf" ? (
-                            <FileText className="h-4 w-4 shrink-0 text-slate-400" />
-                          ) : (
-                            <ImageIcon className="h-4 w-4 shrink-0 text-slate-400" />
-                          )}
+                        <li key={a.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                            {a.mime_type === "application/pdf" ? (
+                              <FileText className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </span>
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-medium text-slate-600 line-through">
+                            <div className="truncate text-xs font-medium text-muted-foreground line-through" title={a.nome}>
                               {a.nome}
                             </div>
-                            <div className="text-[11px] text-slate-500">
+                            <div className="text-[11px] text-muted-foreground">
                               {formatarBytes(a.tamanho_bytes)}
                               {a.purga_apos
-                                ? ` · guardado até ${new Date(a.purga_apos).toLocaleDateString("pt-BR")}`
+                                ? " · guardado até " + new Date(a.purga_apos).toLocaleDateString("pt-BR")
                                 : ""}
                             </div>
                           </div>
-                          {a.url && (
-                            <Button asChild variant="outline" size="sm" className="h-7 text-xs">
-                              <a href={a.url} target="_blank" rel="noreferrer">
-                                Ver
-                              </a>
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 text-xs"
-                            disabled={mRestaurar.isPending}
-                            onClick={() => mRestaurar.mutate(a.id)}
-                          >
-                            {mRestaurar.isPending ? (
-                              <RotateCcw className="mr-1 h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Undo2 className="mr-1 h-3.5 w-3.5" />
+                          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
+                            {a.url && (
+                              <Button asChild variant="outline" size="sm" className="h-9 flex-1 rounded-lg text-xs sm:flex-none">
+                                <a href={a.url} target="_blank" rel="noreferrer" aria-label={"Abrir " + a.nome + " em nova aba"}>
+                                  Ver documento
+                                </a>
+                              </Button>
                             )}
-                            Restaurar
-                          </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-9 flex-1 rounded-lg text-xs sm:flex-none"
+                              disabled={mRestaurar.isPending}
+                              onClick={() => mRestaurar.mutate(a.id)}
+                              aria-label={"Restaurar " + a.nome}
+                            >
+                              {mRestaurar.isPending ? (
+                                <RotateCcw className="mr-1 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Undo2 className="mr-1 h-3.5 w-3.5" />
+                              )}
+                              Restaurar
+                            </Button>
+                          </div>
                         </li>
                       ))}
                     </ul>

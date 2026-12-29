@@ -16,12 +16,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type ClipboardEvent as ReactClipboardEvent,
   type HTMLAttributes,
+  type InputHTMLAttributes,
 } from "react";
 import { AlertTriangle, ClipboardList, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,6 +35,7 @@ import {
   SheetDescription,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { resolverAtalhoGrade, type AcaoAtalhoGrade } from "@/lib/frequency-grid-bulk";
 import {
   ALERTA_LABEL,
   derivarAlertas,
@@ -69,14 +72,23 @@ export type ErpGridProviderProps = {
   /** aplicação de colagem em bloco. Recebe o rowId/colKey de origem e uma matriz
    *  linhas×colunas (TSV do clipboard). Ignora colunas readonly no consumidor. */
   onPaste: (rowId: string, colKey: string, matrix: string[][]) => void;
+  /**
+   * Atalhos de lançamento (Alt+D 30 dias, Alt+F +1 falta,
+   * Ctrl+Enter copiar da linha acima). O consumidor aplica o valor
+   * pela mesma fila de salvamento da digitação; sem esta prop os
+   * atalhos ficam desligados e o navegador mantém os seus.
+   */
+  onQuickLaunch?: (rowId: string, colKey: string, acao: AcaoAtalhoGrade) => void;
   children: ReactNode;
 };
 
-export function ErpGridProvider({ rowIds, colKeys, onPaste, children }: ErpGridProviderProps) {
+export function ErpGridProvider({ rowIds, colKeys, onPaste, onQuickLaunch, children }: ErpGridProviderProps) {
   const cells = useRef(new Map<CellId, HTMLInputElement>());
   const rowIdsRef = useRef(rowIds);
   const colKeysRef = useRef(colKeys);
   const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const onQuickLaunchRef = useRef(onQuickLaunch);
+  onQuickLaunchRef.current = onQuickLaunch;
 
   useEffect(() => {
     rowIdsRef.current = rowIds;
@@ -91,77 +103,114 @@ export function ErpGridProvider({ rowIds, colKeys, onPaste, children }: ErpGridP
     else cells.current.delete(id);
   }, []);
 
-  const focusCell = useCallback((rowId: string, colKey: string) => {
+  const focusCell = useCallback((rowId: string, colKey: string): boolean => {
     const el = cells.current.get(`${rowId}::${colKey}`);
-    if (!el) return;
+    if (!el || !el.isConnected || el.disabled || el.readOnly) return false;
+
     el.focus();
+    if (document.activeElement !== el) return false;
     try {
       el.select();
     } catch {
       /* noop */
     }
-    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    return true;
   }, []);
 
   const move = useCallback(
-    (rowId: string, colKey: string, dr: number, dc: number) => {
+    (rowId: string, colKey: string, dr: number, dc: number): boolean => {
       const rs = rowIdsRef.current;
       const cs = colKeysRef.current;
       const r = rs.indexOf(rowId);
       const c = cs.indexOf(colKey);
-      if (r < 0 || c < 0) return;
+      if (r < 0 || c < 0 || !rs.length || !cs.length) return false;
+
       let nr = r + dr;
       let nc = c + dc;
-      if (nc >= cs.length) {
-        nc = 0;
-        nr += 1;
+      const maxSteps = rs.length * cs.length;
+
+      // Pula células ausentes, desabilitadas ou somente leitura sem alterar
+      // a ordem visual dos lançamentos.
+      for (let attempt = 0; attempt < maxSteps; attempt += 1) {
+        if (nc >= cs.length) {
+          nc = 0;
+          nr += 1;
+        }
+        if (nc < 0) {
+          nc = cs.length - 1;
+          nr -= 1;
+        }
+        if (nr < 0 || nr >= rs.length) return false;
+
+        if (focusCell(rs[nr], cs[nc])) return true;
+
+        if (dc === 0) nr += dr;
+        else nc += dc;
       }
-      if (nc < 0) {
-        nc = cs.length - 1;
-        nr -= 1;
-      }
-      if (nr < 0 || nr >= rs.length) return;
-      focusCell(rs[nr], cs[nc]);
+      return false;
     },
     [focusCell],
   );
 
   const onCellKeyDown = useCallback(
     (rowId: string, colKey: string, e: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (e.altKey || e.metaKey) return;
-      if (e.key === "Enter") {
+      // Atalhos de lançamento da grade (somente quando o consumidor os liga).
+      const acao = onQuickLaunchRef.current ? resolverAtalhoGrade(e) : null;
+      if (acao) {
         e.preventDefault();
-        move(rowId, colKey, 1, 0);
+        onQuickLaunchRef.current?.(rowId, colKey, acao);
+        // Alt+D/Alt+F já lançaram: avança para a próxima linha, como o Enter.
+        if (acao !== "copiar-acima") move(rowId, colKey, 1, 0);
+        return;
+      }
+      // Mantém disponíveis os atalhos do navegador e do sistema operacional.
+      if (e.altKey || e.metaKey || e.ctrlKey) return;
+
+      if (e.key === "PageDown") {
+        if (move(rowId, colKey, 10, 0)) e.preventDefault();
+        return;
+      }
+      if (e.key === "PageUp") {
+        if (move(rowId, colKey, -10, 0)) e.preventDefault();
+        return;
+      }
+
+      if (e.key === "Enter") {
+        if (move(rowId, colKey, 1, 0)) {
+          e.preventDefault();
+        } else {
+          // Última célula editável: força o blur para confirmar o lançamento.
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
         return;
       }
       if (e.key === "Tab") {
-        e.preventDefault();
-        move(rowId, colKey, 0, e.shiftKey ? -1 : 1);
+        // Só intercepta quando existe outra célula editável; nos limites,
+        // o comportamento nativo permite sair da grade e dispara o blur.
+        if (move(rowId, colKey, 0, e.shiftKey ? -1 : 1)) e.preventDefault();
         return;
       }
       if (e.key === "ArrowUp") {
-        e.preventDefault();
-        move(rowId, colKey, -1, 0);
+        if (move(rowId, colKey, -1, 0)) e.preventDefault();
         return;
       }
       if (e.key === "ArrowDown") {
-        e.preventDefault();
-        move(rowId, colKey, 1, 0);
+        if (move(rowId, colKey, 1, 0)) e.preventDefault();
         return;
       }
       if (e.key === "ArrowRight") {
         const el = e.currentTarget;
         if (el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
-          e.preventDefault();
-          move(rowId, colKey, 0, 1);
+          if (move(rowId, colKey, 0, 1)) e.preventDefault();
         }
         return;
       }
       if (e.key === "ArrowLeft") {
         const el = e.currentTarget;
         if (el.selectionStart === 0 && el.selectionEnd === 0) {
-          e.preventDefault();
-          move(rowId, colKey, 0, -1);
+          if (move(rowId, colKey, 0, -1)) e.preventDefault();
         }
       }
     },
@@ -231,6 +280,8 @@ export type NumberCellProps = {
    */
   onInput?: (v: number | string) => void;
   disabled?: boolean;
+  /** Sugere o teclado virtual sem alterar type=text nem limitar colagem/valores textuais. */
+  inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"];
   min?: number;
   max?: number;
   step?: number;
@@ -239,6 +290,8 @@ export type NumberCellProps = {
   validate?: (v: number | string) => string | null;
   className?: string;
   title?: string;
+  /** Nome acessível do campo, preferencialmente incluindo o profissional. */
+  ariaLabel?: string;
 };
 
 export function NumberCell({
@@ -248,6 +301,7 @@ export function NumberCell({
   onChange,
   onInput,
   disabled,
+  inputMode = "text",
   min = 0,
   max,
   step,
@@ -255,6 +309,7 @@ export function NumberCell({
   validate,
   className,
   title,
+  ariaLabel,
 }: NumberCellProps) {
   const ctx = useErp();
   const ref = useRef<HTMLInputElement | null>(null);
@@ -278,44 +333,51 @@ export function NumberCell({
   }, [ctx, rowId, colKey]);
 
   const invalid = validate ? validate(value) : null;
+  const validationDescriptionId = useId();
 
   return (
-    <input
-      ref={ref}
-      type="text"
-      inputMode="text"
-      className={cn("erp-cell-input", className)}
-      value={local}
-      disabled={disabled}
-      title={invalid ?? title}
-      data-invalid={invalid ? "true" : undefined}
-      onFocus={(e) => {
-        focusedRef.current = true;
-        editedSinceFocusRef.current = false;
-        e.currentTarget.select();
-        ctx.setActiveRow(rowId);
-      }}
-      onBlur={async () => {
-        focusedRef.current = false;
-        ctx.setActiveRow(null);
-
-        if (editedSinceFocusRef.current) {
+    <>
+      <input
+        ref={ref}
+        type="text"
+        inputMode={inputMode}
+        aria-label={ariaLabel}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={invalid ? validationDescriptionId : undefined}
+        className={cn("erp-cell-input min-h-9 w-full text-xs tabular-nums", className)}
+        value={local}
+        disabled={disabled}
+        title={invalid ?? title}
+        data-invalid={invalid ? "true" : undefined}
+        onFocus={(e) => {
+          focusedRef.current = true;
           editedSinceFocusRef.current = false;
-          await onChange(local);
-        } else {
-          // Sem edição nesta passagem de foco, volta a acompanhar o valor externo.
-          setLocal(value === null || value === undefined ? "" : String(value));
-        }
-      }}
-      onChange={(e) => {
-        const next = e.target.value;
-        editedSinceFocusRef.current = true;
-        setLocal(next);
-        onInput?.(next);
-      }}
-      onKeyDown={(e) => ctx.onCellKeyDown(rowId, colKey, e)}
-      onPaste={(e) => ctx.onCellPaste(rowId, colKey, e)}
-    />
+          e.currentTarget.select();
+          ctx.setActiveRow(rowId);
+        }}
+        onBlur={async () => {
+          focusedRef.current = false;
+          ctx.setActiveRow(null);
+
+          if (editedSinceFocusRef.current) {
+            editedSinceFocusRef.current = false;
+            await onChange(local);
+          } else {
+            // Sem edição nesta passagem de foco, volta a acompanhar o valor externo.
+            setLocal(value === null || value === undefined ? "" : String(value));
+          }
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          editedSinceFocusRef.current = true;
+          setLocal(next);
+          onInput?.(next);
+        }}
+        onKeyDown={(e) => ctx.onCellKeyDown(rowId, colKey, e)}
+        onPaste={(e) => ctx.onCellPaste(rowId, colKey, e)}
+      />
+      {invalid && <span id={validationDescriptionId} className="sr-only">{invalid}</span>}
+    </>
   );
 }
 
@@ -375,18 +437,21 @@ export function TextCell({
   onChange,
   disabled,
   placeholder,
+  ariaLabel,
 }: {
   rowId: string;
   value: string;
   onChange: (v: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  ariaLabel?: string;
 }) {
   const ctx = useErp();
   return (
     <input
       type="text"
-      className="erp-cell-textarea"
+      aria-label={ariaLabel}
+      className="erp-cell-textarea min-h-9 w-full text-xs leading-5"
       value={value}
       onChange={(e) => onChange(e.target.value)}
       onFocus={() => ctx.setActiveRow(rowId)}
@@ -438,31 +503,43 @@ export type KpiTotais = {
   totalFaltas: number;
 };
 
-export function KpiFolhaBar({ k, className }: { k: KpiTotais; className?: string }) {
+export function KpiFolhaBar({ k, className, atualizando = false }: { k: KpiTotais; className?: string; atualizando?: boolean }) {
   const nf = new Intl.NumberFormat("pt-BR");
   const item = (label: string, value: number, tone?: "ok" | "info" | "warn" | "danger") => (
     <div className="erp-kpi" data-tone={tone}>
-      <span className="erp-kpi-label">{label}</span>
-      <span className="erp-kpi-value">{nf.format(value)}</span>
+      <span className="erp-kpi-label" style={{ fontSize: 12 }}>{label}</span>
+      {/* Na troca de contexto, zero ainda não confirmado vira "—":
+          nunca um 0 transitório como se fosse o total do novo contexto. */}
+      <span className="erp-kpi-value">{atualizando && value === 0 ? "—" : nf.format(value)}</span>
     </div>
   );
+
   return (
-    <div className={cn("erp-kpi-bar", className)}>
-      {item("Total", k.total)}
-      {item("Ativos", k.ativos, "ok")}
-      {item("Férias", k.ferias, "info")}
-      {item("Licença", k.licenca, "warn")}
-      {item("Afastados", k.afastados, "warn")}
-      {item("Pendências", k.pendencias, "warn")}
-      {item("Não elegíveis (Piso)", k.naoElegiveis, "danger")}
-      {item("HE 50%", k.totalHE50, "info")}
-      {item("HE 100%", k.totalHE100, "info")}
-      {item("Plantões", k.totalPlantoes, "info")}
-      {item("Faltas", k.totalFaltas, "danger")}
+    <div className={cn("erp-kpi-bar", className)} role="group" aria-label="Indicadores operacionais da folha" aria-busy={atualizando || undefined}>
+      <div className="erp-kpi-group" role="group" aria-label="Situação funcional">
+        <h3 className="erp-kpi-group-title">Situação funcional</h3>
+        <div className="erp-kpi-group-items">
+          {item("Total", k.total)}
+          {item("Ativos", k.ativos, "ok")}
+          {item("Férias", k.ferias, "info")}
+          {item("Licença", k.licenca, "warn")}
+          {item("Afastados", k.afastados, "warn")}
+          {item("Pendências", k.pendencias, "warn")}
+          {item("Não elegíveis (Piso)", k.naoElegiveis, "danger")}
+        </div>
+      </div>
+      <div className="erp-kpi-group" role="group" aria-label="Lançamentos da folha">
+        <h3 className="erp-kpi-group-title">Lançamentos da folha</h3>
+        <div className="erp-kpi-group-items">
+          {item("HE 50%", k.totalHE50, "info")}
+          {item("HE 100%", k.totalHE100, "info")}
+          {item("Plantões", k.totalPlantoes, "info")}
+          {item("Faltas", k.totalFaltas, "danger")}
+        </div>
+      </div>
     </div>
   );
 }
-
 /* -----------------------------------------------------------------------
  * InconsistenciasPanel — botão + drawer com profissionais em alerta.
  * ----------------------------------------------------------------------- */
@@ -482,41 +559,56 @@ export function InconsistenciasPanel({
         .sort((a, b) => b.alertas.length - a.alertas.length),
     [rows],
   );
+  const quantidade = `${itens.length} ${itens.length === 1 ? "profissional" : "profissionais"}`;
 
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="gap-1.5"
-        onClick={() => setOpen(true)}
-        title="Inconsistências cadastrais desta folha"
-      >
-        <AlertTriangle className="h-4 w-4 text-warning" />
-        Inconsistências
-        <span
-          className={cn(
-            "ml-1 rounded-full px-2 text-xs font-semibold tabular-nums",
-            itens.length === 0
-              ? "bg-success-soft text-success-soft-foreground"
-              : "bg-warning-soft text-warning-soft-foreground",
-          )}
+      <div className="frequency-inconsistencies" role="group" aria-label="Conferência de inconsistências cadastrais">
+        <div className="frequency-inconsistencies-copy">
+          <span className="frequency-section-eyebrow">Conferência cadastral</span>
+          <p className="frequency-section-description">
+            {itens.length === 0
+              ? "Nenhum profissional com alerta cadastral identificado nesta folha."
+              : `${quantidade} com alertas cadastrais nesta folha.`}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="frequency-inconsistency-trigger h-10 gap-2 px-3"
+          onClick={() => setOpen(true)}
+          aria-haspopup="dialog"
+          aria-label={`Abrir lista de inconsistências: ${quantidade}`}
+          title="Consultar inconsistências cadastrais desta folha"
         >
-          {itens.length}
-        </span>
-      </Button>
+          <AlertTriangle className="h-4 w-4 text-warning" />
+          Ver profissionais
+          <span
+            aria-hidden="true"
+            className={cn(
+              "ml-1 rounded-full px-2 text-xs font-semibold tabular-nums",
+              itens.length === 0
+                ? "bg-success-soft text-success-soft-foreground"
+                : "bg-warning-soft text-warning-soft-foreground",
+            )}
+          >
+            {itens.length}
+          </span>
+        </Button>
+      </div>
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="right" className="w-[420px] sm:max-w-[440px]">
+        <SheetContent side="right" className="w-[min(92vw,420px)] sm:max-w-[440px]">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2">
               <ClipboardList className="h-5 w-5 text-primary" />
               Inconsistências cadastrais
             </SheetTitle>
             <SheetDescription>
-              Profissionais visíveis nesta folha com dados obrigatórios incompletos. Estes alertas
-              não bloqueiam o lançamento — apenas indicam correções que devem ser feitas no
-              cadastro.
+              {itens.length === 0
+                ? "A conferência atual não identificou profissionais com alertas cadastrais."
+                : "Cada item mostra o profissional e os alertas encontrados. Selecione um profissional para localizar sua linha na grade."}
+              {" "}Estes avisos não bloqueiam os lançamentos.
             </SheetDescription>
           </SheetHeader>
           <div
@@ -525,7 +617,7 @@ export function InconsistenciasPanel({
           >
             {itens.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Nenhuma inconsistência encontrada nas linhas visíveis. 🎉
+                Nenhuma inconsistência encontrada nas linhas conferidas.
               </p>
             )}
             {itens.map(({ p, alertas }) => (
@@ -537,6 +629,7 @@ export function InconsistenciasPanel({
                   onGoto?.(p.id);
                 }}
                 className="w-full text-left rounded-md border border-border bg-card px-3 py-2 hover:bg-muted/40 transition"
+                aria-label={`Localizar ${p.nome ?? "profissional"} na grade. ${alertas.length} alertas cadastrais.`}
               >
                 <div className="flex items-center gap-2">
                   <User className="h-4 w-4 text-muted-foreground" />
@@ -547,7 +640,7 @@ export function InconsistenciasPanel({
                   {alertas.map((a) => (
                     <span
                       key={a}
-                      className="rounded-full bg-warning-soft text-warning-soft-foreground px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                      className="rounded-full bg-warning-soft text-warning-soft-foreground px-2 py-0.5 text-xs font-semibold uppercase tracking-wide"
                     >
                       {ALERTA_LABEL[a]}
                     </span>
@@ -561,7 +654,6 @@ export function InconsistenciasPanel({
     </>
   );
 }
-
 /* -----------------------------------------------------------------------
  * Utilitário para calcular os totais da barra de KPIs a partir do
  * estado local `linhas` já usado pelas páginas da folha. Aceita nomes

@@ -1,8 +1,7 @@
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { Building2, Users, Layers, AlertCircle, ArrowUp, ArrowDown } from "lucide-react";
+import { Building2, Users, Layers, AlertCircle, ArrowUp, ArrowDown, RotateCcw } from "lucide-react";
 
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -14,6 +13,9 @@ import { useCurrentUser } from "@/hooks/use-permissions";
 import { PermissionGate } from "@/components/permission-gate";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
+import { Button } from "@/components/ui/button";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { countActiveFilterValues } from "@/lib/gestao-pessoas-presentation";
 
 import {
   EmptyState,
@@ -31,7 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-export const Route = createFileRoute("/_authenticated/gestao-pessoas/lotacao")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/gestao-pessoas/lotacao")({ 
   head: () => ({
     meta: [
       { title: "Quadro de Lotação — Gestão da Saúde" },
@@ -191,6 +193,12 @@ function QuadroLotacaoPage() {
   const totalProfLotados = a.totalProfessionals.data ?? 0;
   const unidadesComLotacao = a.totalUnidades.data ?? 0;
   const setoresComLotacao = a.totalSetores.data ?? 0;
+  const filtrosAtivos = countActiveFilterValues([unidadeId, setorId, cargoId]);
+  const limparFiltros = () => {
+    setUnidadeId("__all__");
+    setSetorId("__all__");
+    setCargoId("__all__");
+  };
 
   const toggleSort = (k: SortKey) => {
     if (sortBy === k) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -236,23 +244,29 @@ function QuadroLotacaoPage() {
       header: "Status Detalhado",
       cell: (r) => (
         <div className="flex flex-wrap gap-1">
-          <span title="Ativos" className="inline-flex items-center rounded-md bg-green-50 px-2 py-1 text-xs font-medium text-green-700 ring-1 ring-inset ring-green-600/20">
-            {r.ativos} Ativ
-          </span>
-          {r.afastados > 0 && (
-            <span title="Afastados" className="inline-flex items-center rounded-md bg-yellow-50 px-2 py-1 text-xs font-medium text-yellow-800 ring-1 ring-inset ring-yellow-600/20">
-              {r.afastados} Afast
-            </span>
-          )}
-          {r.ferias > 0 && (
-            <span title="Férias" className="inline-flex items-center rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-700/10">
-              {r.ferias} Fér
-            </span>
-          )}
-          {r.licencas > 0 && (
-            <span title="Licenças" className="inline-flex items-center rounded-md bg-purple-50 px-2 py-1 text-xs font-medium text-purple-700 ring-1 ring-inset ring-purple-700/10">
-              {r.licencas} Lic
-            </span>
+          {situacaoPorUnidadeQ.isLoading || situacaoPorUnidadeQ.isError ? (
+            <span className="text-xs text-muted-foreground">{situacaoPorUnidadeQ.isLoading ? "Carregando situação…" : "Situação indisponível"}</span>
+          ) : (
+            <>
+              <span title="Ativos" className="inline-flex items-center rounded-md bg-green-50 px-2 py-1 text-xs font-medium text-green-700 ring-1 ring-inset ring-green-600/20">
+                {r.ativos} Ativ
+              </span>
+              {r.afastados > 0 && (
+                <span title="Afastados" className="inline-flex items-center rounded-md bg-yellow-50 px-2 py-1 text-xs font-medium text-yellow-800 ring-1 ring-inset ring-yellow-600/20">
+                  {r.afastados} Afast
+                </span>
+              )}
+              {r.ferias > 0 && (
+                <span title="Férias" className="inline-flex items-center rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-700/10">
+                  {r.ferias} Fér
+                </span>
+              )}
+              {r.licencas > 0 && (
+                <span title="Licenças" className="inline-flex items-center rounded-md bg-purple-50 px-2 py-1 text-xs font-medium text-purple-700 ring-1 ring-inset ring-purple-700/10">
+                  {r.licencas} Lic
+                </span>
+              )}
+            </>
           )}
         </div>
       ),
@@ -260,16 +274,17 @@ function QuadroLotacaoPage() {
   ];
 
   return (
-    <div className="space-y-4 p-4 md:p-6">
+    <div className="space-y-5 p-3 sm:p-5 lg:p-6">
       <AtalhosGestaoSaude />
       <PageHeader
+        eyebrow="Gestão de Pessoas · Estrutura e lotação"
         title="Quadro de Lotação"
         description="Distribuição consolidada por Unidade, Setor, Cargo e Função."
         actions={
           <BotaoRelatorioAbnt
             label="Imprimir PDF (ABNT)"
             variant="outline"
-            disabled={a.loading}
+            disabled={a.loading || situacaoPorUnidadeQ.isLoading || situacaoPorUnidadeQ.isError || a.alertas.isError}
             relatorio={() =>
               relatorioPainelAbnt({
                 arquivo: "quadro-lotacao",
@@ -357,7 +372,10 @@ function QuadroLotacaoPage() {
       />
 
 
-      <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
+      <QueryFeedback error={a.alertas.isError} onRetry={() => a.alertas.refetch()} label="os indicadores de responsáveis" />
+      <QueryFeedback loading={situacaoPorUnidadeQ.isLoading} error={situacaoPorUnidadeQ.isError} onRetry={() => situacaoPorUnidadeQ.refetch()} label="a situação funcional por unidade" />
+
+      <section aria-label="Indicadores do quadro de lotação" className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 xl:grid-cols-5">
         <KpiCard
           label="Profissionais com lotação"
           value={totalProfLotados.toLocaleString("pt-BR")}
@@ -378,19 +396,32 @@ function QuadroLotacaoPage() {
         />
         <KpiCard
           label="Unidades sem gestor"
-          value={(alertas?.unidadesSemGestor ?? 0).toLocaleString("pt-BR")}
+          value={a.alertas.isError ? "—" : (alertas?.unidadesSemGestor ?? 0).toLocaleString("pt-BR")}
           loading={a.alertas.isLoading}
           icon={<AlertCircle className="h-4 w-4" />}
         />
         <KpiCard
           label="Setores sem responsável"
-          value={(alertas?.setoresSemResponsavel ?? 0).toLocaleString("pt-BR")}
+          value={a.alertas.isError ? "—" : (alertas?.setoresSemResponsavel ?? 0).toLocaleString("pt-BR")}
           loading={a.alertas.isLoading}
           icon={<AlertCircle className="h-4 w-4" />}
         />
       </section>
 
-      <FilterBar>
+      <section aria-labelledby="lotacao-filtros-heading" className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id="lotacao-filtros-heading" className="text-sm font-semibold">Filtros do quadro</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">Refine a visualização por unidade, setor e cargo.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{filtrosAtivos} filtro(s) ativo(s)</span>
+            <Button type="button" size="sm" variant="outline" onClick={limparFiltros} disabled={filtrosAtivos === 0}>
+              <RotateCcw className="mr-1.5 h-3.5 w-3.5" />Limpar filtros
+            </Button>
+          </div>
+        </div>
+        <FilterBar>
         <FilterBar.Field label="Unidade">
           <Select
             value={unidadeId}
@@ -399,7 +430,7 @@ function QuadroLotacaoPage() {
               setSetorId("__all__");
             }}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filtrar por unidade" className="h-10 rounded-xl">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -414,7 +445,7 @@ function QuadroLotacaoPage() {
         </FilterBar.Field>
         <FilterBar.Field label="Setor">
           <Select value={setorId} onValueChange={setSetorId}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filtrar por setor" className="h-10 rounded-xl">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -429,7 +460,7 @@ function QuadroLotacaoPage() {
         </FilterBar.Field>
         <FilterBar.Field label="Cargo">
           <Select value={cargoId} onValueChange={setCargoId}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filtrar por cargo" className="h-10 rounded-xl">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -442,8 +473,18 @@ function QuadroLotacaoPage() {
             </SelectContent>
           </Select>
         </FilterBar.Field>
-      </FilterBar>
+        </FilterBar>
+      </section>
 
+      <section aria-labelledby="lotacao-resultados-heading" className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-sm">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/20 px-4 py-3">
+          <div>
+            <h2 id="lotacao-resultados-heading" className="text-sm font-semibold">Distribuição consolidada</h2>
+            <p className="text-xs text-muted-foreground">Resumo por unidade com indicadores funcionais.</p>
+          </div>
+          <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{rows.length.toLocaleString("pt-BR")} combinação(ões)</span>
+        </header>
+        <div className="min-w-0 overflow-x-auto p-1">
       {a.loading ? (
         <DataTable rows={[]} columns={columns} getRowKey={(r) => r.key} loading />
       ) : rows.length === 0 ? (
@@ -455,9 +496,8 @@ function QuadroLotacaoPage() {
         <DataTable rows={rows} columns={columns} getRowKey={(r) => r.key} />
       )}
 
-      <p className="text-xs text-muted-foreground">
-        {rows.length.toLocaleString("pt-BR")} combinação(ões) exibida(s).
-      </p>
+        </div>
+      </section>
     </div>
   );
 }

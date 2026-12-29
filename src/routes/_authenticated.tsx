@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   LogOut,
   UserCog,
+  UserCheck,
   AlertCircle,
   CheckCircle2,
   Signature,
@@ -40,9 +41,10 @@ import {
   Sun,
   Moon,
   Globe,
+  Star,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { auditClient } from "@/lib/audit-client";
 import { trackPageView } from "@/lib/usage-tracker";
@@ -73,6 +75,10 @@ import { MuralHeaderSino } from "@/components/mural/MuralHeaderSino";
 import { PilulaAniversariantesHoje } from "@/components/dashboard/CardAniversariantes";
 import { AvisoModal } from "@/components/mural/AvisoModal";
 import { ManutencaoProvider } from "@/providers/ManutencaoProvider";
+import { NavigationQuickLinks, useNavigationShortcuts } from "@/components/navigation/navigation-shortcuts";
+import { normalizeNavigationSearch } from "@/lib/navigation-shortcuts";
+import { correspondeBuscaTela } from "@/lib/busca-global";
+import { BuscaGlobalResultados } from "@/components/navigation/busca-global-resultados";
 
 const STATUS_BLOQUEADOS = ["bloqueado", "inativo", "suspenso"];
 
@@ -162,57 +168,48 @@ const GROUPS: NavGroup[] = [
     label: "Operação",
     icon: Activity,
     items: [
-      { to: "/", label: "Resumo Estrutural", icon: LayoutDashboard },
-      { to: "/analitico", label: "Dashboard Analítico", icon: BarChart3, perm: ["relatorio.visualizar", "relatorio.exportar"] },
+      { to: "/", label: "Início", icon: LayoutDashboard },
+      { to: "/analitico", label: "Indicadores da Secretaria", icon: BarChart3, perm: ["relatorio.visualizar", "relatorio.exportar"] },
       {
         to: "/competencias",
-        label: "Competências",
+        label: "Meses da folha (competências)",
         icon: CalendarRange,
         perm: "competencia.visualizar",
       },
       {
         to: "/frequencias",
-        label: "Frequências (mensal)",
+        label: "Folhas de frequência",
         icon: ClipboardList,
         perm: "frequencia.visualizar",
       },
-      {
-        to: "/frequencia/contratados",
-        label: "Folha — Contratados",
-        icon: ClipboardList,
-        perm: "frequencia.visualizar",
-      },
-      {
-        to: "/frequencia/efetivos",
-        label: "Folha — Efetivos",
-        icon: ClipboardList,
-        perm: "frequencia.visualizar",
-      },
+      // O acesso às folhas fica centralizado em /frequencias.
+      // As rotas antigas continuam no roteador para compatibilidade com links existentes.
+      { to: "/aprovacoes", label: "Aprovar folhas", icon: CheckCircle2, perm: "frequencia.aprovar" },
+      { to: "/pendencias", label: "Pendências", icon: AlertCircle, perm: "pendencia.gerenciar" },
       {
         to: "/piso-enfermagem",
         label: "Piso Nacional da Enfermagem",
         icon: ClipboardList,
         perm: "piso.visualizar",
       },
-      { to: "/pendencias", label: "Pendências", icon: AlertCircle, perm: "pendencia.gerenciar" },
-      { to: "/aprovacoes", label: "Aprovações", icon: CheckCircle2, perm: "frequencia.aprovar" },
       { to: "/assinaturas", label: "Assinaturas", icon: Signature },
       { to: "/documentos-emitidos", label: "Documentos Emitidos", icon: FileBarChart },
+      { to: "/oficios", label: "Ofícios", icon: Mail, perm: "oficio.visualizar" },
       { to: "/notificacoes", label: "Notificações", icon: Bell },
     ],
   },
   {
     id: "gestao_pessoas",
-    label: "Gestão da Saúde",
+    label: "Pessoas e unidades",
     icon: Users,
     items: [
-      // Menu enxuto: visões analíticas (Dashboard Executivo, Sala de Situação,
+      // Menu enxuto: visões de resumo (Resumo da Secretaria, Situação das unidades,
       // Situação Funcional, Força de Trabalho, Lotação, Distribuição) ficam
-      // como atalhos no topo do Dashboard RH. Rotas continuam ativas.
-      { to: "/gestao-rh", label: "Dashboard RH", icon: BarChart3 },
+      // como atalhos no topo do Resumo de pessoal. Rotas continuam ativas.
+      { to: "/gestao-rh", label: "Resumo de pessoal (RH)", icon: BarChart3 },
       {
         to: "/profissionais",
-        label: "Cadastro de Profissionais",
+        label: "Profissionais",
         icon: Users,
         perm: "profissional.visualizar",
       },
@@ -246,13 +243,13 @@ const GROUPS: NavGroup[] = [
     items: [
       {
         to: "/relatorios",
-        label: "Visão geral",
+        label: "Relatórios",
         icon: FileBarChart,
         perm: ["relatorio.visualizar", "relatorio.exportar"],
       },
       {
         to: "/relatorios-gerenciais",
-        label: "Gerenciais (Secretaria)",
+        label: "Relatórios da Secretaria",
         icon: FileBarChart,
         perm: ["relatorio.visualizar", "relatorio.exportar"],
       },
@@ -265,8 +262,8 @@ const GROUPS: NavGroup[] = [
     items: [
       // Menu enxuto: demais ferramentas (Perfis, MFA, Feriados, Tipos de Unidade,
       // Mural, Auditoria, Logs, Saúde, Sistemas Externos) ficam na Central de
-      // Governança (/administracao). Rotas e permissões continuam inalteradas.
-      { to: "/administracao", label: "Central de Governança", icon: ShieldCheck },
+      // Administração do sistema (/administracao). Rotas e permissões inalteradas.
+      { to: "/administracao", label: "Administração do sistema", icon: ShieldCheck },
       {
         to: "/usuarios",
         label: "Usuários e Permissões",
@@ -275,12 +272,35 @@ const GROUPS: NavGroup[] = [
       },
       {
         to: "/configuracao",
-        label: "Configuração Municipal",
+        label: "Configurações da Secretaria",
         icon: Settings2,
         perm: "configuracao.editar",
       },
     ],
   },
+];
+
+// Rotas úteis que saíram do menu lateral para manter a navegação enxuta.
+// Continuam pesquisáveis e entram nos acessos recentes, com as mesmas
+// permissões exigidas pelas respectivas páginas.
+const SHORTCUT_ONLY_ITEMS: NavItem[] = [
+  { to: "/gestao-pessoas", label: "Resumo da Secretaria", icon: LayoutDashboard, perm: "dashboard.visualizar" },
+  { to: "/sala-situacao", label: "Situação das unidades", icon: Activity, perm: "dashboard.visualizar" },
+  { to: "/gestao-pessoas/situacao-funcional", label: "Férias, licenças e afastamentos", icon: UserCheck, perm: "profissional.visualizar" },
+  { to: "/controle-forca-trabalho", label: "Equipe por unidade e setor", icon: Users, perm: ["dashboard.visualizar", "unidade.visualizar"] },
+  { to: "/gestao-pessoas/lotacao", label: "Profissionais por unidade", icon: Building2, perm: "profissional.visualizar" },
+  { to: "/gestao-pessoas/distribuicao-setor", label: "Profissionais por setor", icon: Network, perm: "profissional.visualizar" },
+  // Telas da Administração do sistema: pesquisáveis com a mesma permissão
+  // exigida lá dentro, sem voltar a poluir o menu lateral.
+  { to: "/configuracao/perfis", label: "Perfis e permissões", icon: Settings2, masterOnly: true },
+  { to: "/seguranca", label: "Segurança da conta (2FA)", icon: KeyRound },
+  { to: "/feriados", label: "Feriados", icon: CalendarDays, perm: "configuracao.editar" },
+  { to: "/tipos-unidade", label: "Tipos de unidade", icon: Tag, perm: "configuracao.editar" },
+  { to: "/administracao/mural", label: "Mural de avisos", icon: Megaphone },
+  { to: "/auditoria", label: "Histórico de alterações (auditoria)", icon: ShieldCheck, perm: "auditoria.visualizar" },
+  { to: "/relatorio-notificacoes", label: "Histórico de notificações", icon: Mail, masterOnly: true },
+  { to: "/saude", label: "Funcionamento do sistema", icon: Activity, masterOnly: true },
+  { to: "/administracao/sistemas-externos", label: "Outros sistemas", icon: Globe, perm: ["configuracao.editar", "usuario.gerenciar"] },
 ];
 
 function AuthenticatedLayout() {
@@ -479,21 +499,56 @@ function AuthenticatedLayoutInner() {
   }, [collapsed]);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const navigationSearchInputRef = useRef<HTMLInputElement>(null);
+  const [focusNavigationSearch, setFocusNavigationSearch] = useState(false);
+  const requestNavigationSearch = useCallback(() => {
+    if (window.matchMedia("(max-width: 767px)").matches) {
+      setMobileOpen(true);
+    } else {
+      setCollapsed(false);
+    }
+    setFocusNavigationSearch(true);
+  }, []);
 
-  // Filtra grupos por permissão e busca
-  const visibleGroups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter((it) => canSee(it) && (!q || it.label.toLowerCase().includes(q))),
-    })).filter((g) => g.items.length > 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, permLoading, userCtx?.is_master]);
+  useEffect(() => {
+    if (!focusNavigationSearch) return;
+    navigationSearchInputRef.current?.focus();
+    navigationSearchInputRef.current?.select();
+    setFocusNavigationSearch(false);
+  }, [focusNavigationSearch, collapsed, mobileOpen]);
+
+  // Every access, including shortcuts, uses the same current permission filter.
+  const allowedGroups = GROUPS.map(group => ({ ...group, items: group.items.filter(canSee) }))
+    .filter(group => group.items.length > 0);
+  const q = normalizeNavigationSearch(search);
+  const visibleGroups = allowedGroups.map(group => ({ ...group,
+    items: group.items.filter(item => !q || correspondeBuscaTela(item.to, item.label, group.label, search)),
+  })).filter(group => group.items.length > 0);
+  // Rotas fora do menu principal também aparecem na busca inline, após o filtro de permissões.
+  const shortcutOnlyItems = SHORTCUT_ONLY_ITEMS.filter(canSee).map(item => ({ ...item, group: "Pessoas e unidades" }));
+  const visibleShortcutItems = q
+    ? shortcutOnlyItems.filter(item => correspondeBuscaTela(item.to, item.label, item.group, search))
+    : [];
+  const shortcutItems = [
+    ...allowedGroups.flatMap(group => group.items.map(item => ({ ...item, group: group.label }))),
+    ...shortcutOnlyItems,
+  ];
+  const shortcuts = useNavigationShortcuts(userCtx?.id, pathname, shortcutItems, requestNavigationSearch);
 
   // Auto-abre grupo da rota ativa (ou todos, se houver busca)
   const activeGroupId = useMemo(() => {
+    if (["/configuracao/perfis", "/seguranca", "/feriados", "/tipos-unidade", "/administracao", "/auditoria", "/relatorio-notificacoes", "/saude"]
+      .some((to) => pathname === to || pathname.startsWith(to + "/"))) {
+      return "administracao";
+    }
+    if (SHORTCUT_ONLY_ITEMS.some((it) => pathname === it.to || pathname.startsWith(it.to + "/"))) {
+      return "gestao_pessoas";
+    }
     for (const g of GROUPS) {
-      if (g.items.some((it) => (it.to === "/" ? pathname === "/" : pathname.startsWith(it.to)))) {
+      const legacyFrequencyRoute = g.id === "operacao" &&
+        (pathname === "/frequencia/efetivos" || pathname.startsWith("/frequencia/efetivos/") ||
+         pathname === "/frequencia/contratados" || pathname.startsWith("/frequencia/contratados/"));
+      if (legacyFrequencyRoute || g.items.some((it) => (it.to === "/" ? pathname === "/" : pathname.startsWith(it.to)))) {
         return g.id;
       }
     }
@@ -509,28 +564,35 @@ function AuthenticatedLayoutInner() {
   const isGroupOpen = (id: string) => !!search.trim() || !!openGroups[id];
   const toggleGroup = (id: string) => setOpenGroups((p) => ({ ...p, [id]: !p[id] }));
 
-  const isItemActive = (to: string) =>
-    to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(to + "/");
+  const isItemActive = (to: string) => {
+    const legacyFrequencyRoute =
+      pathname === "/frequencia/efetivos" || pathname.startsWith("/frequencia/efetivos/") ||
+      pathname === "/frequencia/contratados" || pathname.startsWith("/frequencia/contratados/");
+    if (to === "/frequencias" && legacyFrequencyRoute) return true;
+    return to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(to + "/");
+  };
 
   // ---- Breadcrumbs ----
   // Constrói mapa plano rota -> label a partir dos GROUPS declarados acima.
   const routeLabelMap = useMemo(() => {
     const m = new Map<string, string>();
-    for (const g of GROUPS) for (const it of g.items) m.set(it.to, it.label);
+    for (const it of [...GROUPS.flatMap((g) => g.items), ...SHORTCUT_ONLY_ITEMS]) m.set(it.to, it.label);
     // aliases úteis para URLs sem match direto
-    m.set("/relatorios-consolidado", "Relatório consolidado");
-    m.set("/relatorios-executivo", "Relatório executivo");
+    m.set("/frequencia/efetivos", "Folhas de frequência");
+    m.set("/frequencia/contratados", "Folhas de frequência");
+    m.set("/relatorios-consolidado", "Relatórios — consolidado");
+    m.set("/relatorios-executivo", "Relatórios — resumo");
     m.set("/relatorios-profissional", "Por profissional");
     m.set("/relatorios-status", "Status");
-    m.set("/configuracao/perfis", "Perfis e Permissões");
-    m.set("/seguranca", "Segurança (MFA)");
+    m.set("/configuracao/perfis", "Perfis e permissões");
+    m.set("/seguranca", "Segurança da conta (2FA)");
     m.set("/feriados", "Feriados");
-    m.set("/tipos-unidade", "Tipos de Unidade");
-    m.set("/administracao/mural", "Mural de Avisos");
-    m.set("/auditoria", "Auditoria");
-    m.set("/relatorio-notificacoes", "Notificações (Logs)");
-    m.set("/saude", "Saúde do Sistema");
-    m.set("/administracao/sistemas-externos", "Sistemas Externos");
+    m.set("/tipos-unidade", "Tipos de unidade");
+    m.set("/administracao/mural", "Mural de avisos");
+    m.set("/auditoria", "Histórico de alterações (auditoria)");
+    m.set("/relatorio-notificacoes", "Histórico de notificações");
+    m.set("/saude", "Funcionamento do sistema");
+    m.set("/administracao/sistemas-externos", "Outros sistemas");
     return m;
   }, []);
 
@@ -543,7 +605,7 @@ function AuthenticatedLayoutInner() {
         if (!best || to.length > best.to.length) best = { to, label };
       }
     }
-    if (pathname === "/") return "Dashboard";
+    if (pathname === "/") return "Início";
     return best?.label ?? "Página";
   }, [pathname, routeLabelMap]);
 
@@ -556,6 +618,13 @@ function AuthenticatedLayoutInner() {
       ) {
         return g.label;
       }
+    }
+    if (["/configuracao/perfis", "/seguranca", "/feriados", "/tipos-unidade", "/administracao", "/auditoria", "/relatorio-notificacoes", "/saude"]
+      .some((to) => pathname === to || pathname.startsWith(to + "/"))) {
+      return "Administração";
+    }
+    if (SHORTCUT_ONLY_ITEMS.some((it) => pathname === it.to || pathname.startsWith(it.to + "/"))) {
+      return "Pessoas e unidades";
     }
     return null;
   }, [pathname]);
@@ -571,15 +640,41 @@ function AuthenticatedLayoutInner() {
   const renderNav = (compact: boolean) => (
     <nav className="flex-1 overflow-y-auto p-2">
       {!compact && (
+        <>
         <div className="sb-search-wrap relative mb-3 px-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
+            ref={navigationSearchInputRef}
+            type="search"
+            autoComplete="off"
+            aria-keyshortcuts="Control+K Meta+K"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar no menu..."
-            className="sb-search w-full rounded-md border bg-background py-2 pl-8 pr-2 text-sm outline-none placeholder:text-muted-foreground focus:ring-1 focus:ring-primary"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && search) {
+                e.preventDefault();
+                setSearch("");
+              } else if (e.key === "ArrowDown") {
+                const primeiro = document.querySelector<HTMLElement>("[data-resultado-busca]");
+                if (primeiro) {
+                  e.preventDefault();
+                  primeiro.focus();
+                }
+              }
+            }}
+            placeholder="Buscar tela…"
+            title="Buscar tela, profissional, unidade, setor, cargo, função ou documento (Ctrl+K)"
+            aria-label="Buscar telas, profissionais, unidades, setores, cargos, funções e documentos"
+            className="sb-search w-full rounded-md border bg-background py-2 pl-8 pr-[5.5rem] text-sm outline-none placeholder:text-muted-foreground focus:ring-1 focus:ring-primary"
           />
+          <kbd className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">Ctrl / ⌘ K</kbd>
         </div>
+        {!search.trim() && <NavigationQuickLinks favorites={shortcuts.favorites} recent={shortcuts.recent}
+          onNavigate={() => setMobileOpen(false)} />}
+        {!!search.trim() && (
+          <BuscaGlobalResultados termo={search} onNavigate={() => setMobileOpen(false)} />
+        )}
+        </>
       )}
       {visibleGroups.map((g) => {
         const GroupIcon = g.icon;
@@ -590,6 +685,7 @@ function AuthenticatedLayoutInner() {
               <button
                 type="button"
                 onClick={() => toggleGroup(g.id)}
+                aria-expanded={open}
                 className="sb-group-label flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition hover:bg-accent hover:text-foreground"
               >
                 <GroupIcon className="h-3.5 w-3.5" />
@@ -643,7 +739,16 @@ function AuthenticatedLayoutInner() {
                           {item.section}
                         </div>
                       )}
-                      {linkNode}
+                      <div className="flex items-center gap-0.5">
+                        <div className="min-w-0 flex-1">{linkNode}</div>
+                        {!compact && <button type="button" onClick={() => shortcuts.toggleFavorite(item.to)}
+                          aria-label={`${shortcuts.favorites.some(f => f.to === item.to) ? "Remover dos" : "Adicionar aos"} favoritos: ${item.label}`}
+                          aria-pressed={shortcuts.favorites.some(f => f.to === item.to)}
+                          title="Favoritar acesso"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                          <Star className={`h-3.5 w-3.5 ${shortcuts.favorites.some(f => f.to === item.to) ? "fill-primary text-primary" : ""}`} />
+                        </button>}
+                      </div>
                     </div>
                   );
                 })}
@@ -652,8 +757,37 @@ function AuthenticatedLayoutInner() {
           </div>
         );
       })}
-      {visibleGroups.length === 0 && (
-        <p className="sb-empty px-3 py-4 text-center text-xs">Nenhum item encontrado.</p>
+      {q && visibleShortcutItems.length > 0 && (
+        <div className="sb-group mb-1 border-t border-border/60 pt-2">
+          <p className="sb-group-label px-2 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Acessos rápidos</p>
+          <div className="mt-1 space-y-0.5 pl-1">
+            {visibleShortcutItems.map(item => {
+              const Icon = item.icon;
+              const active = isItemActive(item.to);
+              const favorite = shortcuts.favorites.some(entry => entry.to === item.to);
+              return (
+                <div key={item.to} className="flex items-center gap-0.5">
+                  <div className="min-w-0 flex-1">
+                    <Link to={item.to} onClick={() => setMobileOpen(false)}
+                      className={"sb-item group relative flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-all duration-200 " + (active ? "sb-item-active " : "")}>
+                      <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                      <span className="flex-1 leading-tight">{item.label}</span>
+                    </Link>
+                  </div>
+                  <button type="button" onClick={() => shortcuts.toggleFavorite(item.to)}
+                    aria-label={`${favorite ? "Remover dos" : "Adicionar aos"} favoritos: ${item.label}`}
+                    aria-pressed={favorite} title="Favoritar acesso"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    <Star className={`h-3.5 w-3.5 ${favorite ? "fill-primary text-primary" : ""}`} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {visibleGroups.length === 0 && visibleShortcutItems.length === 0 && (
+        <p className="sb-empty px-3 py-4 text-center text-xs">Nenhuma tela encontrada com esse nome.</p>
       )}
     </nav>
   );
@@ -774,7 +908,7 @@ function AuthenticatedLayoutInner() {
             </span>
           </div>
         )}
-        <main className="min-w-0 flex-1 overflow-x-hidden p-4 md:p-6">
+        <main className="min-w-0 flex-1 overflow-x-hidden p-4 pb-24 md:p-6 md:pb-28">
           <div key={pathname} className="route-enter min-w-0">
             <Outlet />
           </div>
@@ -859,9 +993,9 @@ function TopBar({
         </Tooltip>
 
         {/* Breadcrumbs (desktop) + título compacto (mobile) */}
-        <div className="min-w-0 flex-1">
-          <Breadcrumb className="hidden md:block">
-            <BreadcrumbList>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <Breadcrumb className="hidden min-w-0 md:block">
+            <BreadcrumbList className="flex-nowrap overflow-hidden">
               <BreadcrumbItem>
                 <BreadcrumbLink asChild>
                   <Link to="/" className="text-muted-foreground transition hover:text-foreground">
@@ -872,14 +1006,14 @@ function TopBar({
               {currentGroupLabel && (
                 <>
                   <BreadcrumbSeparator />
-                  <BreadcrumbItem>
-                    <span className="text-muted-foreground">{currentGroupLabel}</span>
+                  <BreadcrumbItem className="min-w-0">
+                    <span className="max-w-[160px] truncate text-muted-foreground">{currentGroupLabel}</span>
                   </BreadcrumbItem>
                 </>
               )}
               <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbPage className="font-semibold text-foreground">
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbPage className="max-w-[260px] truncate font-semibold text-foreground">
                   {currentPageLabel}
                 </BreadcrumbPage>
               </BreadcrumbItem>
@@ -890,7 +1024,7 @@ function TopBar({
 
         {/* Escopo de Unidade (Badge) */}
         {activeUnitName && (
-          <div className="hidden items-center gap-1.5 rounded-full border bg-accent/30 px-3 py-1 text-xs font-medium lg:flex">
+          <div className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border bg-accent/30 px-3 py-1 text-xs font-medium xl:flex">
             {activeUnitName === "Acesso Global" ? (
               <Globe className="h-3.5 w-3.5 text-primary" strokeWidth={2} />
             ) : (
@@ -904,19 +1038,19 @@ function TopBar({
 
         {/* Competência (chip) — recolhida em mobile */}
         {competencia ? (
-          <div className="hidden rounded-md bg-primary/10 px-3 py-1 text-xs font-medium text-primary lg:block">
+          <div className="hidden shrink-0 whitespace-nowrap rounded-md bg-primary/10 px-3 py-1 text-xs font-medium text-primary xl:block">
             <span className="text-muted-foreground">Competência:</span>{" "}
             <span className="font-semibold">{competencia.label}</span>
             <span className="mx-1 text-muted-foreground">·</span>
             <span>{compStatusLabel}</span>
           </div>
         ) : (
-          <div className="hidden rounded-md bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive lg:block">
+          <div className="hidden shrink-0 whitespace-nowrap rounded-md bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive xl:block">
             Nenhuma competência aberta
           </div>
         )}
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {/* Toggle de tema */}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -980,7 +1114,7 @@ function TopBar({
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
                   {initial}
                 </span>
-                <span className="hidden flex-col justify-center text-left leading-tight sm:flex">
+                <span className="hidden flex-col justify-center text-left leading-tight xl:flex">
                   <span className="block max-w-[180px] truncate text-sm font-semibold text-foreground">
                     {nome}
                   </span>

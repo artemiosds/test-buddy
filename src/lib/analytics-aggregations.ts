@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { parseNumeroPtBr } from "@/lib/numero-ptbr";
+import { aplicarEscopoUnidades, resolverEscopoUnidades } from "@/lib/escopo-unidades";
 
 // Tipo extraído do hook de permissões para evitar circular deps se necessário
 export type UserContext = {
@@ -255,7 +256,7 @@ export async function getAggregatedFrequencies(params: AggregationParams): Promi
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
   const userCtx = (userData as unknown) as UserContext;
-  const isMaster = !!userCtx?.is_master;
+  const escopo = resolverEscopoUnidades(userCtx);
 
   let q = supabase
     .from("frequencias")
@@ -274,18 +275,23 @@ export async function getAggregatedFrequencies(params: AggregationParams): Promi
   if (params.competenciaId && params.competenciaId !== "all") {
     q = q.eq("competencia_unidade.competencia_id", params.competenciaId);
   }
-  if (params.unidadeId && params.unidadeId !== "all") {
-    q = q.eq("competencia_unidade.unidade_id", params.unidadeId);
-  } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades)) {
-    q = q.in("competencia_unidade.unidade_id", userCtx.unidades as string[]);
-  }
+  // Escopo tipado: GESTOR amplo sem vínculo vê a rede; vínculo restringe;
+  // sem vínculo é NENHUMA (zero). Unidade pedida fora do escopo: zero.
+  q = aplicarEscopoUnidades(
+    q,
+    "competencia_unidade.unidade_id",
+    escopo,
+    params.unidadeId && params.unidadeId !== "all" ? params.unidadeId : null,
+  );
   if (params.tipo && params.tipo !== "all") {
     q = q.eq("tipo", params.tipo as any);
   }
 
-  const { data: rawFolhas, error } = await q.limit(5000);
-  if (error) throw error;
-  const folhas = (rawFolhas ?? []) as unknown as (FrequenciaRow & {
+  // Paginado: taxa de aprovação/cobertura não cortam em 5.000 folhas.
+  const rawFolhas = await fetchAll<unknown>((from, to) =>
+    q.order("id").range(from, to) as never,
+  );
+  const folhas = rawFolhas as unknown as (FrequenciaRow & {
     setor_id: string | null;
     setor?: { nome: string } | null;
   })[];

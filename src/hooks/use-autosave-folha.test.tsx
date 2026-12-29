@@ -49,4 +49,36 @@ describe("serial autosave regression", () => {
     expect(run).not.toHaveBeenCalled();
     expect(result.current.status).toBe("idle");
   });
+  it("shows queued edits immediately and does not confirm them after permission is revoked", async () => {
+    vi.useFakeTimers();
+    const run = vi.fn(async () => true);
+    const { result, rerender } = renderHook(({ enabled }) => useAutosaveFolha({ enabled, run }), { initialProps: { enabled: true } });
+    act(() => result.current.schedule());
+    expect(result.current.status).toBe("pending");
+    rerender({ enabled: false });
+    await act(async () => { expect(await result.current.flush()).toBe(false); });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.current.hasPending()).toBe(true);
+  });
+  it("does not label the queue saved when permission changes during a write with another edit queued", async () => {
+    let complete!: (value: boolean) => void;
+    const run = vi.fn(() => new Promise<boolean>(resolve => { complete = resolve; }));
+    const { result, rerender } = renderHook(({ enabled }) => useAutosaveFolha({ enabled, run }), { initialProps: { enabled: true } });
+    let saving!: Promise<boolean>;
+    act(() => { saving = result.current.saveNow(); result.current.schedule(); });
+    rerender({ enabled: false });
+    await act(async () => { complete(true); expect(await saving).toBe(false); });
+    expect(result.current.status).toBe("error");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it("retries a failed queue on reconnection without concurrent writes", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const run = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { result } = renderHook(() => useAutosaveFolha({ enabled: true, run }));
+    await act(async () => { await result.current.saveNow(); });
+    await act(async () => { window.dispatchEvent(new Event("online")); window.dispatchEvent(new Event("online")); });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(result.current.status).toBe("saved");
+    vi.restoreAllMocks();
+  });
 });

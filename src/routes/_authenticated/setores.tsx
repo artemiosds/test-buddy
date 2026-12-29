@@ -1,7 +1,10 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { RhWorkspaceLinks } from "@/components/gestao/rh-workspace-links";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { KpiCard } from "@/components/shared/KpiCard";
+import { normalizeNavigationSearch } from "@/lib/navigation-shortcuts";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { z } from "zod";
 import { fallback } from "@/lib/search-validator";
 import { supabase } from "@/integrations/supabase/client";
@@ -40,7 +43,7 @@ const searchSchema = z.object({
   page: fallback(z.number().int(), 1).default(1),
 });
 
-export const Route = createFileRoute("/_authenticated/setores")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/setores")({ 
   head: () => ({ meta: [
     { title: "Setores | Gestão da Saúde" },
     { name: "description", content: "Cadastro dos setores e códigos hierárquicos das unidades de saúde." },
@@ -92,6 +95,8 @@ function SetoresPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
 
+  const [busca, setBusca] = useState("");
+  const [statusFiltro, setStatusFiltro] = useState("todos");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Setor | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
@@ -130,7 +135,7 @@ function SetoresPage() {
     enabled: !!unidadeId,
   });
 
-  const { data: setoresData, isLoading } = useQuery({
+  const { data: setoresData, isLoading, isError, refetch } = useQuery({
     queryKey: ["setores-admin", unidadeId, search.page],
     queryFn: async () => {
       if (!unidadeId) return { data: [] as Setor[], count: 0 };
@@ -157,11 +162,13 @@ function SetoresPage() {
     enabled: !!unidadeId,
   });
 
-  const setores = setoresData?.data ?? [];
+  const setores = useMemo(() => setoresData?.data ?? [], [setoresData]);
+  const setoresVisiveis = setores.filter(setor => (statusFiltro === "todos" || setor.status === statusFiltro)
+    && normalizeNavigationSearch(`${setor.nome} ${setor.sigla ?? ""} ${setor.gestor?.nome_completo ?? ""}`).includes(normalizeNavigationSearch(busca)));
   const totalCount = setoresData?.count ?? 0;
   const totalPages = Math.ceil(totalCount / PAGE_SIZE);
 
-  const { data: uso = {} } = useQuery({
+  const { data: uso = {}, isError: usoError, refetch: refetchUso } = useQuery({
     queryKey: ["setores-uso", unidadeId],
     queryFn: async () => {
       if (!unidadeId) return {};
@@ -178,6 +185,13 @@ function SetoresPage() {
     },
     enabled: !!unidadeId,
   });
+
+  const resumoSetores = useMemo(() => ({
+    total: totalCount,
+    ativos: setores.filter((setor) => setor.status === "ativa").length,
+    emUso: Object.values(uso ?? {}).filter((valor) => Number(valor) > 0).length,
+    comGestor: setores.filter((setor) => !!setor.gestor?.nome_completo).length,
+  }), [totalCount, setores, uso]);
 
   const saveMut = useMutation({
     mutationFn: async () => {
@@ -244,6 +258,7 @@ function SetoresPage() {
   const confirm = useConfirm();
   const deleteMut = useMutation({
     mutationFn: async (s: Setor) => {
+      if (usoError) throw new Error("Não foi possível conferir se o setor está em uso. Tente novamente antes de excluir.");
       const usoCount = uso[s.id] ?? 0;
       if (usoCount > 0) {
         throw new Error(
@@ -325,7 +340,7 @@ function SetoresPage() {
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-[280px]">
+        <div className="w-full sm:w-auto sm:min-w-[280px]">
           <Label>Unidade</Label>
           <Select
             value={unidadeId || undefined}
@@ -498,20 +513,37 @@ function SetoresPage() {
         )}
       </div>
 
+      <RhWorkspaceLinks />
+      {!!unidadeId && (
+        <section aria-label="Resumo dos setores" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <KpiCard label="Setores na unidade" value={isLoading || isError ? "—" : resumoSetores.total} loading={isLoading} hint="Toque para limpar os filtros" onClick={() => { setBusca(""); setStatusFiltro("todos"); }} />
+          <KpiCard label="Ativos (página)" value={isLoading || isError ? "—" : resumoSetores.ativos} loading={isLoading} hint="Toque para filtrar os ativos" onClick={() => setStatusFiltro(statusFiltro === "ativa" ? "todos" : "ativa")} pressed={statusFiltro === "ativa"} />
+          <KpiCard label="Em uso (página)" value={isLoading || isError || usoError ? "—" : resumoSetores.emUso} loading={isLoading} />
+          <KpiCard label="Com gestor (página)" value={isLoading || isError ? "—" : resumoSetores.comGestor} loading={isLoading} />
+        </section>
+      )}
+      {!!unidadeId && <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3">
+        <Input aria-label="Buscar setor nesta página" placeholder="Setor, sigla ou gestor…" className="max-w-sm" value={busca} onChange={event => setBusca(event.target.value)} />
+        <select aria-label="Status dos setores nesta página" className="h-9 rounded-md border bg-background px-2 text-sm" value={statusFiltro} onChange={event => setStatusFiltro(event.target.value)}><option value="todos">Todos os status</option><option value="ativa">Ativos</option><option value="inativa">Inativos</option><option value="arquivada">Arquivados</option></select>
+        <Button size="sm" variant="ghost" onClick={() => { setBusca(""); setStatusFiltro("todos"); }}>Limpar filtros</Button>
+        <span className="text-xs text-muted-foreground">{setoresVisiveis.length} de {setores.length} setores nesta página · {totalCount} na unidade</span>
+      </div>}
+      {!!unidadeId && <QueryFeedback error={isError} onRetry={refetch} label="os setores" />}
+      {!!unidadeId && <QueryFeedback error={usoError} onRetry={refetchUso} label="o uso dos setores" />}
       {!unidadeId ? (
         <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
           Selecione uma unidade para listar os setores.
         </div>
       ) : (
-        <div className="rounded-lg border bg-card">
+        <div className="overflow-x-auto rounded-lg border bg-card">
           {isLoading ? (
             <div className="p-6 text-sm text-muted-foreground">Carregando...</div>
-          ) : setores.length === 0 ? (
+          ) : isError ? null : setoresVisiveis.length === 0 ? (
             <div className="p-6 text-sm text-muted-foreground">
-              Nenhum setor cadastrado para esta unidade.
+              Nenhum setor encontrado nesta página para os filtros.
             </div>
           ) : (
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[680px] text-sm">
               <thead className="bg-muted/40 text-left">
                 <tr>
                   <th className="p-3">Nome</th>
@@ -523,11 +555,13 @@ function SetoresPage() {
                 </tr>
               </thead>
               <tbody>
-                {setores.map((s) => {
+                {setoresVisiveis.map((s) => {
                   const usoCount = uso[s.id] ?? 0;
                   return (
                     <tr
                       key={s.id}
+                      tabIndex={0}
+                      onKeyDown={event => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); nav({ to: "/setores/$id", params: { id: s.id } }); } }}
                       className="border-t cursor-pointer transition hover:bg-accent/40"
                       onClick={() => nav({ to: "/setores/$id", params: { id: s.id } })}
                     >
@@ -545,7 +579,7 @@ function SetoresPage() {
                       </td>
                       <td className="p-3">
                         <Badge variant={s.status === "ativa" ? "default" : "outline"}>
-                          {s.status}
+                          {{ ativa: "Ativo", inativa: "Inativo", suspensa: "Suspenso", arquivada: "Arquivado" }[s.status] ?? s.status}
                         </Badge>
                       </td>
                       <td className="p-3 text-right" onClick={(e) => e.stopPropagation()}>

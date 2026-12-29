@@ -6,16 +6,24 @@ export function BannerRecuperacaoContingencia({ pendentes, podeRestaurar, restau
 }) {
   if (!pendentes) return null;
   return (
-    <div role="status" className="flex flex-wrap items-start gap-3 rounded-md border border-warning/40 bg-warning-soft p-3 text-warning-soft-foreground">
-      <ShieldAlert className="h-5 w-5 shrink-0" />
-      <div className="min-w-0 flex-1 text-sm">
+    <div role="status" className="flex flex-col gap-3 rounded-2xl border border-warning/40 bg-warning-soft p-4 text-warning-soft-foreground shadow-sm sm:flex-row sm:items-start">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-warning/30 bg-background/70">
+        <ShieldAlert className="h-5 w-5" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-1 text-sm">
         <p className="font-semibold">Alterações recuperáveis neste navegador</p>
-        <p>{pendentes} linha(s) com cópia local. A recuperação preserva os dados já salvos e respeita as permissões atuais.</p>
-        {!podeRestaurar && <p>A recuperação está indisponível enquanto esta folha não puder ser editada.</p>}
+        <p className="text-xs leading-relaxed">
+          {pendentes} {pendentes === 1 ? "linha possui" : "linhas possuem"} uma cópia local. A recuperação preserva os dados já salvos e respeita as permissões atuais.
+        </p>
+        {!podeRestaurar && <p className="text-xs font-medium">A recuperação está indisponível enquanto esta folha não puder ser editada.</p>}
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={!podeRestaurar} onClick={restaurar}><RotateCcw className="h-4 w-4" />Restaurar</Button>
-        <Button size="sm" variant="outline" onClick={descartar}><Trash2 className="h-4 w-4" />Descartar cópia</Button>
+      <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:shrink-0">
+        <Button size="sm" variant="outline" className="h-10 rounded-xl px-4" disabled={!podeRestaurar} onClick={restaurar}>
+          <RotateCcw className="h-4 w-4" />Restaurar
+        </Button>
+        <Button size="sm" variant="outline" className="h-10 rounded-xl border-destructive/30 px-4 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={descartar}>
+          <Trash2 className="h-4 w-4" />Descartar cópia
+        </Button>
       </div>
     </div>
   );

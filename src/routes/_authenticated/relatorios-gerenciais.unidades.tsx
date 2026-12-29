@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -15,7 +14,25 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FilterBar } from "@/components/shared/FilterBar";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
-import { downloadCsv } from "@/lib/csv-export";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "sonner";
+import { useCompetenciasLookup } from "@/hooks/use-lookups";
+import {
+  BotaoCompararMesAnterior,
+  PainelComparativoMesAnterior,
+} from "@/components/relatorios/comparativo-mes-anterior";
+import { compararLinhas } from "@/lib/comparativo-relatorios";
+import {
+  blocoAbntComparativo,
+  compararPresencas,
+  linhasPresencaPorGrupo,
+} from "@/lib/comparativo-frequencias";
+import {
+  downloadCsvComComparativo,
+  downloadXlsxComComparativo,
+  useComparativoFrequencias,
+} from "@/lib/comparativo-frequencias-busca";
 import {
   listUnidadesGerencial,
   listTiposUnidade,
@@ -23,8 +40,10 @@ import {
 } from "@/lib/relatorios-gerenciais";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/unidades")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/unidades")({ 
   component: UnidadesGerencial,
 });
 
@@ -41,17 +60,28 @@ const PRESETS: { value: UnidadePreset; label: string }[] = [
 ];
 
 function UnidadesGerencial() {
+  const contexto = useRelatoriosGerenciaisContexto();
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [preset, setPreset] = useState<UnidadePreset>("todas");
   const [tipo, setTipo] = useState<string>("");
+  const [exportandoXlsx, setExportandoXlsx] = useState(false);
+  const [comparativoAtivo, setComparativoAtivo] = useState(false);
+  const { data: competencias } = useCompetenciasLookup();
+  const comparativo = useComparativoFrequencias({
+    ativo: comparativoAtivo,
+    competencias,
+    competenciaIdSelecionada: contexto.competenciaId,
+    unidadeIdSolicitada: contexto.unidadeId,
+  });
 
   const tipos = useQuery({
     queryKey: ["rel-ger", "tipos-unidade"],
     queryFn: listTiposUnidade,
     staleTime: 5 * 60_000,
   });
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: ["rel-ger", "unidades", preset, tipo],
-    queryFn: () => listUnidadesGerencial(preset, tipo || null),
+  const { data: rows = [], isLoading, isError, refetch } = useQuery({
+    queryKey: ["rel-ger", "unidades", preset, tipo, contexto.unidadeId],
+    queryFn: () => listUnidadesGerencial(preset, tipo || null, contexto.unidadeId),
     staleTime: 60_000,
   });
 
@@ -64,8 +94,53 @@ function UnidadesGerencial() {
     [rows],
   );
 
+  const comparativoDados = useMemo(() => {
+    if (!comparativoAtivo || !comparativo.query.data) return null;
+    const presencas = compararPresencas(
+      comparativo.query.data.atuais,
+      comparativo.query.data.anteriores,
+    );
+    const aviso =
+      "Unidades, lotados e ativos são o cadastro atual, sem retrato do mês anterior. " +
+      "A comparação real é a presença nas folhas de frequência das duas competências, no mesmo escopo" +
+      (comparativo.anterior ? "." : "; a competência do mês anterior não existe no sistema (sem base).");
+    return {
+      linhas: [
+        ...compararLinhas([
+          { rotulo: "Unidades listadas (cadastro atual)", atual: totais.total, anterior: null },
+          { rotulo: "Profissionais lotados (cadastro atual)", atual: totais.profissionais, anterior: null },
+          { rotulo: "Profissionais ativos (cadastro atual)", atual: totais.ativos, anterior: null },
+        ]),
+        ...presencas.linhas,
+        ...linhasPresencaPorGrupo(
+          comparativo.query.data.atuais,
+          comparativo.query.data.anteriores,
+          "unidade",
+          rows.map((r) => r.nome),
+        ),
+      ],
+      listas: presencas.listas,
+      aviso,
+    };
+  }, [comparativoAtivo, comparativo.query.data, comparativo.anterior, totais, rows]);
+
+  const comparativoExportavel = comparativoDados
+    ? {
+        rotuloAtual: comparativo.rotuloAtual,
+        rotuloAnterior: comparativo.rotuloAnterior,
+        linhas: comparativoDados.linhas,
+        listas: comparativoDados.listas,
+        aviso: comparativoDados.aviso,
+      }
+    : null;
+
   function exportCsv() {
-    downloadCsv(`unidades-${preset}.csv`, rows, [
+    if (!guardExportacao()) return;
+    if (comparativoAtivo && !comparativoExportavel) {
+      toast.error("Aguarde o comparativo carregar para exportar junto.");
+      return;
+    }
+    downloadCsvComComparativo(`unidades-${preset}-${contexto.arquivoContexto}`, rows, [
       { header: "Unidade", value: (r) => r.nome },
       { header: "Sigla", value: (r) => r.sigla ?? "" },
       { header: "Tipo", value: (r) => r.tipo_unidade ?? "" },
@@ -79,7 +154,37 @@ function UnidadesGerencial() {
       { header: "Município", value: (r) => r.municipio ?? "" },
       { header: "Profissionais", value: (r) => r.qtd_profissionais },
       { header: "Ativos", value: (r) => r.qtd_ativos },
-    ]);
+    ], comparativoExportavel);
+  }
+
+  async function exportXlsx() {
+    if (!guardExportacao()) return;
+    if (comparativoAtivo && !comparativoExportavel) {
+      toast.error("Aguarde o comparativo carregar para exportar junto.");
+      return;
+    }
+    setExportandoXlsx(true);
+    try {
+      downloadXlsxComComparativo(`unidades-${preset}-${contexto.arquivoContexto}`, rows, [
+      { header: "Unidade", value: (r) => r.nome },
+      { header: "Sigla", value: (r) => r.sigla ?? "" },
+      { header: "Tipo", value: (r) => r.tipo_unidade ?? "" },
+      { header: "Status", value: (r) => r.status },
+      { header: "CNES", value: (r) => r.cnes ?? "" },
+      { header: "CNPJ", value: (r) => r.cnpj ?? "" },
+      { header: "Telefone", value: (r) => r.telefone ?? "" },
+      { header: "E-mail", value: (r) => r.email_institucional ?? "" },
+      { header: "Diretor/Responsável", value: (r) => r.responsavel_nome ?? "" },
+      { header: "Distrito", value: (r) => r.distrito ?? "" },
+      { header: "Município", value: (r) => r.municipio ?? "" },
+      { header: "Profissionais", value: (r) => r.qtd_profissionais },
+      { header: "Ativos", value: (r) => r.qtd_ativos },
+      ], { sheetName: "Unidades", titulo: `Unidades · ${contexto.unidadeLabel} · ${contexto.competenciaFiltroLabel}` }, comparativoExportavel);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o XLSX.");
+    } finally {
+      setExportandoXlsx(false);
+    }
   }
 
   function relatorioAbnt() {
@@ -103,6 +208,8 @@ function UnidadesGerencial() {
       filtros: [
         { label: "Visão", valor: PRESETS.find((p) => p.value === preset)?.label ?? "—" },
         { label: "Tipo de unidade", valor: tipo || "Todos" },
+        { label: "Unidade", valor: contexto.unidadeLabel },
+        { label: "Competência de frequência (referência)", valor: contexto.competenciaLabel },
       ],
       kpis: [
         { label: "Unidades listadas", valor: totais.total },
@@ -146,8 +253,27 @@ function UnidadesGerencial() {
         },
       ],
       linhas: rows,
+      blocos: comparativoDados
+        ? [
+            blocoAbntComparativo(
+              comparativoDados.linhas,
+              comparativo.rotuloAtual,
+              comparativo.rotuloAnterior,
+              comparativoDados.aviso,
+            ),
+          ]
+        : undefined,
       notas: [
         "Lacunas cadastrais indicam campos obrigatórios ausentes para fins de habilitação e prestação de contas.",
+        ...(comparativoDados
+          ? [
+              `Comparativo com o mês anterior (${comparativo.rotuloAtual} x ${comparativo.rotuloAnterior}): ` +
+                comparativoDados.listas
+                  .map((l) => `${l.titulo.toLowerCase()} ${l.itens.length}`)
+                  .join(", ") +
+                " na folha de frequência (listas completas na tela e no Excel/CSV).",
+            ]
+          : []),
       ],
       assinaturas: ["Coordenação de Atenção à Saúde", "Secretário(a) Municipal de Saúde"],
     };
@@ -156,6 +282,7 @@ function UnidadesGerencial() {
   return (
     <div className="space-y-4">
       <IntelligencePanel foco="unidades" titulo="Unidades" />
+      <QueryFeedback error={isError || tipos.isError} onRetry={() => Promise.all([refetch(), tipos.refetch()])} label="as unidades e os tipos de unidade" />
       <Tabs value={preset} onValueChange={(v) => setPreset(v as UnidadePreset)}>
         <TabsList className="flex h-auto flex-wrap gap-1">
           {PRESETS.map((p) => (
@@ -169,8 +296,16 @@ function UnidadesGerencial() {
       <FilterBar
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
+            <BotaoCompararMesAnterior
+              ativo={comparativoAtivo}
+              onToggle={() => setComparativoAtivo((v) => !v)}
+              disabled={isLoading}
+            />
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !rows.length} title={tituloSemPermissao}>
               <Download className="mr-1 h-4 w-4" /> CSV
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void exportXlsx()} disabled={!canExport || !rows.length || exportandoXlsx} title={tituloSemPermissao}>
+              <Download className="mr-1 h-4 w-4" /> {exportandoXlsx ? "Gerando XLSX…" : "XLSX"}
             </Button>
             <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!rows.length} />
           </div>
@@ -196,6 +331,19 @@ function UnidadesGerencial() {
         </FilterBar.Field>
       </FilterBar>
 
+      {comparativoAtivo && (
+        <PainelComparativoMesAnterior
+          rotuloAtual={comparativo.rotuloAtual}
+          rotuloAnterior={comparativo.rotuloAnterior}
+          linhas={comparativoDados?.linhas ?? []}
+          listas={comparativoDados?.listas}
+          aviso={comparativoDados?.aviso}
+          loading={comparativo.query.isLoading}
+          error={comparativo.query.isError}
+          onRetry={() => comparativo.query.refetch()}
+        />
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3">
         <KpiCard label="Unidades" value={totais.total} />
         <KpiCard label="Profissionais lotados" value={totais.profissionais} />
@@ -217,14 +365,16 @@ function UnidadesGerencial() {
             </tr>
           </thead>
           <tbody>
-            {isLoading && (
-              <tr>
-                <td colSpan={8} className="p-4 text-center text-muted-foreground">
-                  Carregando…
-                </td>
-              </tr>
-            )}
-            {!isLoading && rows.length === 0 && (
+            {isLoading && Array.from({ length: 5 }, (_, row) => (
+                  <tr key={`loading-${row}`} className="border-t">
+                    {Array.from({ length: 8 }, (_, column) => (
+                      <td key={column} className="p-2">
+                        <Skeleton className="h-4 w-full max-w-[180px]" />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+            {!isLoading && !isError && rows.length === 0 && (
               <tr>
                 <td colSpan={8}>
                   <EmptyState title="Nenhuma unidade encontrada" description="Ajuste os filtros." />

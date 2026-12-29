@@ -8,8 +8,8 @@ import {
   resolverElegivel,
 } from "./piso-elegiveis.server";
 import { carregarReferencias } from "./piso-referencia.server";
+import { nomeArquivoFopag, nomeArquivoPisoFinal } from "./piso-nomes-arquivos";
 import {
-  rotuloMes,
   somaOuNulo,
   type LinhaPlanilha,
   type MapaIncentivos,
@@ -282,13 +282,15 @@ export const gerarPlanilhaOficialPiso = createServerFn({ method: "POST" })
       tipo: data.tipo,
       incentivos: (data.incentivos ?? null) as MapaIncentivos | null,
       total: linhas.length,
+      // Nomes oficiais do guia para o cálculo FOPAG e o piso-enfermagem
+      // final; contratados/efetivos são arquivos de consulta por unidade.
       filename:
         data.tipo === "contratados"
           ? `PLANILHA-CONTRATADOS-${sufixo}.xlsx`
           : data.tipo === "calculo_piso"
-            ? `CALCULO_PISO_FOPAG-${sufixo}.xlsx`
+            ? nomeArquivoFopag(competencia)
             : data.tipo === "piso_enfermagem"
-              ? `piso-enfermagem_${rotuloMes(competencia)}.xlsx`
+              ? nomeArquivoPisoFinal(competencia)
               : `FOPAG-${sufixo}.xlsx`,
       origem_modelo: origemModelo,
     };

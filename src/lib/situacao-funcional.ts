@@ -86,7 +86,15 @@ export const ALERTA_LABEL: Record<AlertaCadastral, string> = {
  * nenhum dos dois está presente — mantém o comportamento otimista atual.
  */
 export function derivarSituacao(p: ProfConferencia): SituacaoFuncional {
-  const raw = (p.situacao_funcional || p.status || "ativo").toLowerCase();
+  const normalizar = (value: string | null | undefined) => String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  // String vazia ou somente espaços não pode bloquear o fallback para status.
+  const raw = normalizar(p.situacao_funcional) || normalizar(p.status) || "ativo";
   const known: SituacaoFuncional[] = [
     "ativo",
     "ferias",
@@ -112,10 +120,8 @@ export function derivarSituacao(p: ProfConferencia): SituacaoFuncional {
   if ((known as string[]).includes(raw)) return raw as SituacaoFuncional;
   if (raw.includes("disposi")) return "disposicao";
   if (raw.includes("exonera") && raw.includes("pedido")) return "exoneracao_pedido";
-  if (raw === "férias") return "ferias";
-  if (raw === "licença") return "licenca";
-  if (raw === "afastado por laudo" || raw === "laudo") return "afastado_laudo";
-  if (raw === "falta informada ao rh") return "falta_pad";
+  if (raw === "afastado_por_laudo" || raw === "laudo") return "afastado_laudo";
+  if (raw === "falta_informada_ao_rh") return "falta_pad";
   return "ativo";
 }
 
@@ -153,7 +159,8 @@ export function grupoSituacao(raw: string | null | undefined): GrupoSituacao {
  * `afastamento_inss`, por exemplo).
  */
 export const VALORES_DO_GRUPO: Record<GrupoSituacao, string[]> = {
-  ativo: ["ativo"],
+  // Ativo institucional inclui férias e licença-prêmio (vínculo vigente).
+  ativo: ["ativo", "ferias", "licenca_premio"],
   ferias: ["ferias"],
   licenca: [
     "licenca",
@@ -222,18 +229,28 @@ export function valoresDoFiltroSituacao(valor: string): string[] {
 
 /**
  * Expressão PostgREST (`.or(...)`) para filtrar por situação respeitando a
- * prioridade institucional `situacao_funcional` > `status`. Cada valor recebido
- * é expandido para os valores equivalentes gravados no banco.
+ * prioridade institucional `situacao_funcional` > `status`. Por padrão, os
+ * grupos são expandidos para preservar os filtros atuais. Para correspondência
+ * literal (como Disponível para escala), use `{ expandirGrupos: false }`.
+ * Como `situacao_funcional` é enum, o fallback para `status` considera somente
+ * valores nulos — nunca string vazia.
  * Retorna `null` quando não há nada a filtrar.
  */
-export function expressaoFiltroSituacao(valores: readonly string[]): string | null {
-  const expandidos = Array.from(new Set(valores.flatMap((v) => valoresDoFiltroSituacao(v))));
+export function expressaoFiltroSituacao(
+  valores: readonly string[],
+  expandir = true,
+): string | null {
+  const valoresFiltro = expandir
+    ? valores.flatMap((valor) => valoresDoFiltroSituacao(valor))
+    : [...valores];
+  const expandidos = Array.from(new Set(valoresFiltro));
   if (expandidos.length === 0) return null;
   const csv = expandidos.join(",");
-  return `situacao_funcional.in.(${csv}),and(situacao_funcional.is.null,status.in.(${csv}))`;
+  return [
+    `situacao_funcional.in.(${csv})`,
+    `and(situacao_funcional.is.null,status.in.(${csv}))`,
+  ].join(",");
 }
-
-
 /** Conta os profissionais por grupo (chaves sempre presentes, mesmo zeradas). */
 export function contarPorGrupo(
   valores: (string | null | undefined)[],

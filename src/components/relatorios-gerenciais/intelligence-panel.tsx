@@ -4,8 +4,11 @@
  * Gráficos → Comparativos → Rankings. Cada foco escolhe destaques diferentes.
  */
 import { useGerencial } from "@/hooks/use-gerencial";
+import { useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
 import { KpiCardSkeleton } from "@/components/shared/Skeletons";
-import { EmptyState } from "@/components/shared/EmptyState";
 import { RelatoriosOficiaisLinks } from "@/components/relatorios-oficiais-links";
 import {
   Section,
@@ -342,7 +345,55 @@ export function IntelligencePanel({
   foco?: FocoGerencial;
   titulo?: string;
 }) {
-  const { data: a, isLoading, isError, error } = useGerencial();
+  const [aberto, setAberto] = useState(false);
+
+  return (
+    <section className="overflow-hidden rounded-lg border bg-card">
+      <button
+        type="button"
+        aria-expanded={aberto}
+        aria-controls="relatorios-inteligencia-conteudo"
+        onClick={() => setAberto((value) => !value)}
+        className="flex w-full items-center justify-between gap-3 p-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="min-w-0">
+          <span className="block text-sm font-semibold">{titulo ?? "Painel de Inteligência"}</span>
+          <span className="block text-xs text-muted-foreground">
+            Indicadores, alertas, gráficos e rankings consolidados — carregados sob demanda.
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-primary">
+          {aberto ? "Recolher análise" : "Abrir análise"}
+          {aberto ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </span>
+      </button>
+      {aberto && (
+        <div id="relatorios-inteligencia-conteudo" className="border-t p-3">
+          <IntelligencePanelContent foco={foco} titulo={titulo} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function IntelligencePanelContent({
+  foco,
+  titulo,
+}: {
+  foco: FocoGerencial;
+  titulo?: string;
+}) {
+  const contexto = useRelatoriosGerenciaisContexto();
+  const { data: a, isLoading, isError, refetch } = useGerencial(contexto.unidadeId);
+  if (isError) {
+    return (
+      <QueryFeedback
+        error
+        onRetry={() => refetch()}
+        label="a análise inteligente"
+      />
+    );
+  }
   if (isLoading || !a) {
     return (
       <div className="space-y-3">
@@ -354,14 +405,6 @@ export function IntelligencePanel({
       </div>
     );
   }
-  if (isError)
-    return (
-      <EmptyState
-        title="Falha ao carregar inteligência"
-        description={String((error as Error)?.message ?? "")}
-      />
-    );
-
   const kpis = buildKpis(a, foco);
   const d = a.distribuicoes;
   const r = a.rankings;

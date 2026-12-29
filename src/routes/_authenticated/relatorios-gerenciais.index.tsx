@@ -1,4 +1,7 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { useMemo, useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { normalizeNavigationSearch } from "@/lib/navigation-shortcuts";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   Users,
@@ -11,10 +14,12 @@ import {
   Coins,
   ShieldCheck,
   Zap,
+  FileSpreadsheet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { BotaoRelatorioSalarialRapido } from "@/components/relatorios/BotaoRelatorioSalarialRapido";
 import { useCurrentUser } from "@/hooks/use-permissions";
+import { Route as RelatoriosGerenciaisRoute } from "./relatorios-gerenciais";
 
 export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/")({
   component: HubGerenciais,
@@ -78,6 +83,12 @@ const CARDS: Card[] = [
     icon: Zap,
   },
   {
+    to: "/relatorios-gerenciais/planilha-geral-servidores",
+    title: "Planilha Geral de Servidores",
+    desc: "Planilha institucional em 6 abas: cargos, quantitativo por função/setor, afastados, valores salariais, valor folha e piso.",
+    icon: FileSpreadsheet,
+  },
+  {
     to: "/relatorio-inteligente",
     search: { mode: "salarios" },
     title: "Dados Salariais",
@@ -89,10 +100,13 @@ const CARDS: Card[] = [
 function HubGerenciais() {
   const { data: user } = useCurrentUser();
   const isMaster = !!user?.is_master;
+  const contexto = RelatoriosGerenciaisRoute.useSearch();
+  const [busca, setBusca] = useState("");
+  const cards = useMemo(() => CARDS.filter(card => normalizeNavigationSearch(`${card.title} ${card.desc}`).includes(normalizeNavigationSearch(busca))), [busca]);
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-3">
         <p className="text-sm text-muted-foreground">
           {isMaster 
             ? "A Secretaria conta com diversos módulos de controle gerencial." 
@@ -100,13 +114,20 @@ function HubGerenciais() {
         </p>
         <BotaoRelatorioSalarialRapido />
       </div>
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3">
+        <Input aria-label="Buscar relatório gerencial" placeholder="O que você precisa consultar?" value={busca} onChange={event => setBusca(event.target.value)} className="max-w-md" />
+        <Button type="button" variant="ghost" size="sm" onClick={() => setBusca("")}>Limpar busca</Button>
+        <span className="text-xs text-muted-foreground">{cards.length} de {CARDS.length} módulos</span>
+      </div>
+      <p className="text-xs text-muted-foreground">Relatórios operacionais seguem a competência escolhida. Relatórios cadastrais representam os dados atuais; confira filtros, modelo e assinatura antes de emitir.</p>
+      {!cards.length && <p role="status" className="rounded-lg border p-6 text-sm text-muted-foreground">Nenhum módulo encontrado. Tente outra descrição.</p>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {CARDS.map((c) => (
+      {cards.map((c) => (
         <Link
           key={c.to}
           to={c.to}
-          search={c.search}
-          className="group rounded-lg border bg-card p-4 transition-colors hover:border-primary/60 hover:bg-muted/50"
+          search={{ ...contexto, ...(c.search ?? {}) }}
+          className="group rounded-lg border bg-card p-4 transition-colors hover:border-primary/60 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <div className="mb-2 flex items-center gap-2">
             <c.icon className="h-5 w-5 text-primary" />

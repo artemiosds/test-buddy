@@ -38,9 +38,12 @@ export function SistemasExternosGrid() {
   const { data: sistemas, isLoading } = useQuery({
     queryKey: ["sistemas-externos"],
     queryFn: async () => {
+      // P0 28/12/2026: nunca select("*") — private_key/nonce não vão ao navegador.
       const { data, error } = await supabase
         .from("sistemas_externos")
-        .select("*")
+        .select(
+          "id, nome, descricao, url_base, icone, cor, ordem, status, tipo_autenticacao, endpoint_sso, endpoint_logout, endpoint_refresh, audience, issuer, expiracao, clock_skew, jti_enabled, ativo, public_key",
+        )
         .eq("ativo", true)
         .order("ordem", { ascending: true });
 
@@ -110,17 +113,20 @@ export function SistemasExternosGrid() {
            const ssoPath = sistema.endpoint_sso || "/auth/sso";
            const fullUrl = ssoPath.startsWith('http') ? ssoPath : `${baseUrl}${ssoPath.startsWith('/') ? '' : '/'}${ssoPath}`;
            
-           window.open(`${fullUrl}${fullUrl.includes('?') ? '&' : '?'}token=${result.token}`, "_blank");
+           // P0 28/12/2026: token fora da query (não vai a log de servidor,
+           // histórico de proxy nem Referer) — entregue no fragmento.
+           window.open(`${fullUrl}#token=${encodeURIComponent(result.token)}`, "_blank");
            return;
         }
 
         try {
           const targetUrl = new URL(formattedUrl);
-          targetUrl.searchParams.set('token', result.token);
+          targetUrl.searchParams.delete('token');
+          targetUrl.hash = `token=${encodeURIComponent(result.token)}`;
           window.open(targetUrl.toString(), "_blank");
         } catch (e) {
           console.error("Invalid URL construction:", e);
-          window.open(`${formattedUrl}?token=${result.token}`, "_blank");
+          toast.error("URL do sistema externo inválida. Verifique o cadastro.");
         }
       }
     } catch (error: any) {

@@ -48,6 +48,40 @@ describe("recuperação opcional", () => {
     rerender({ enabled: true, usuarioId: "outro" });
     expect(result.current.pendentes).toBe(0);
   });
+  it("grava checkpoint durante refetch sem liberar restauração ou limpar a cópia prematuramente", () => {
+    const aplicar = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ ready, linhas }) => useFolhaContingencia({
+        contexto,
+        enabled: true,
+        checkpointEnabled: true,
+        ready,
+        linhas,
+        editavel: () => true,
+        aplicar,
+      }),
+      { initialProps: { ready: false as boolean, linhas: base } },
+    );
+
+    act(() => result.current.checkpoint(base, edited));
+
+    const copiaDuranteRefetch = localStorage.getItem(chaveContingencia(contexto));
+    expect(copiaDuranteRefetch).toContain('"valor":"12"');
+    expect(result.current.podeRestaurar).toBe(false);
+
+    act(() => result.current.restaurar());
+    expect(aplicar).not.toHaveBeenCalled();
+    expect(localStorage.getItem(chaveContingencia(contexto))).toBe(copiaDuranteRefetch);
+
+    // Quando o refetch termina, a cópia só é retirada após a confirmação
+    // de que o estado está limpo e contém exatamente o valor salvo.
+    rerender({ ready: true, linhas: edited });
+    expect(localStorage.getItem(chaveContingencia(contexto))).not.toBeNull();
+
+    rerender({ ready: true, linhas: { p: { ...edited.p, _dirty: false } } });
+    expect(localStorage.getItem(chaveContingencia(contexto))).toBeNull();
+  });
+
   it("falha de armazenamento não interrompe o manipulador de edição", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("quota"); });
     const { result } = renderHook(() => useFolhaContingencia({ contexto, enabled: true, ready: true, linhas: base, editavel: () => true, aplicar: vi.fn() }));

@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { SeloAssinaturaInstitucional } from "@/components/assinaturas/selo-assinatura-institucional";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -31,9 +30,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { generateInstitutionalHash, saveInstitutionalSignature } from "@/lib/assinaturas-institucionais.functions";
 import { getSignatureSignedUrl, removeSignatureFile } from "@/lib/assinatura-storage";
 import { useServerFn } from "@tanstack/react-start";
+import { useConfirm } from "@/components/shared/ConfirmDialog";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 
-export const Route = createFileRoute("/_authenticated/meu-perfil/assinatura")({ errorComponent: ErrorComponent,
-  // Redirecionamento removido para permitir edição direta
+export const Route = createFileRoute("/_authenticated/meu-perfil/assinatura")({
+  // Entrada única: a assinatura pessoal vive na aba "Minha assinatura" de
+  // /assinaturas. Esta rota antiga só redireciona (links salvos continuam
+  // funcionando); o componente abaixo segue sendo a tela da aba.
+  beforeLoad: () => {
+    throw redirect({ to: "/assinaturas" });
+  },
 });
 
 const BUCKET = "assinaturas";
@@ -67,6 +73,7 @@ type Assinatura = {
 };
 
 export function MinhaAssinaturaPage() {
+  const askConfirm = useConfirm();
   const { data: me, isLoading: loadingMe } = useCurrentUser();
   const qc = useQueryClient();
 
@@ -92,7 +99,7 @@ export function MinhaAssinaturaPage() {
   });
 
   // Minhas assinaturas pessoais
-  const { data: minhas, isLoading } = useQuery({
+  const { data: minhas, isLoading, isError, refetch } = useQuery({
     queryKey: ["minhas-assinaturas", me?.id],
     enabled: !!me?.id,
     queryFn: async (): Promise<Assinatura[]> => {
@@ -131,10 +138,12 @@ export function MinhaAssinaturaPage() {
       const userId = userData.user?.id;
       if (!userId) throw new Error("Usuário não autenticado");
       
-      // 1. Soft-delete no banco (aqui usa DELETE real pois a tabela tem RLS que permite)
-      // Nota: o sistema usa soft-delete em outras partes, mas assinaturas pessoais
-      // podem ser removidas se não houver snapshots.
-      const { error: dbError } = await supabase.from("assinaturas_institucionais").delete().eq("id", row.id);
+      // 1. Soft-delete no banco: registro preservado (deleted_at), fora das
+      // listagens e inativo. Nunca DELETE fisico de assinatura.
+      const { error: dbError } = await supabase
+        .from("assinaturas_institucionais")
+        .update({ deleted_at: new Date().toISOString(), deleted_by: userId, ativa: false })
+        .eq("id", row.id);
       if (dbError) throw dbError;
       
       // 2. Tenta remover o arquivo físico
@@ -146,9 +155,11 @@ export function MinhaAssinaturaPage() {
       qc.invalidateQueries({ queryKey: ["minhas-assinaturas"] });
       
       if (result.kept) {
-        toast.info("Assinatura desativada. O arquivo original foi preservado por estar vinculado a documentos históricos.");
+        toast.info("Assinatura arquivada. O arquivo original foi preservado por estar vinculado a documentos históricos.");
+      } else if (!result.success && result.error) {
+        toast.warning(`Assinatura arquivada, mas o arquivo físico não pôde ser removido: ${result.error}`);
       } else {
-        toast.success("Assinatura removida com sucesso.");
+        toast.success("Assinatura arquivada.");
       }
     },
     onError: (e: unknown) => toast.error(e instanceof Error ? e.message : "Erro ao remover"),
@@ -208,9 +219,10 @@ export function MinhaAssinaturaPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
+              <QueryFeedback error={isError} onRetry={refetch} label="suas assinaturas" />
               {isLoading ? (
                 <div className="text-sm text-muted-foreground">Carregando…</div>
-              ) : (minhas ?? []).length === 0 ? (
+              ) : isError ? null : (minhas ?? []).length === 0 ? (
                 <div className="text-sm text-muted-foreground py-6 text-center">
                   Você ainda não cadastrou nenhuma assinatura.
                 </div>
@@ -224,7 +236,15 @@ export function MinhaAssinaturaPage() {
                       userId={me?.id}
                       onToggle={(ativa) => toggleAtiva.mutate({ id: row.id, ativa })}
                       onDelete={() => {
-                        if (confirm("Remover esta assinatura?")) excluir.mutate(row);
+                        void (async () => {
+                          const ok = await askConfirm({
+                            title: "Arquivar esta assinatura?",
+                            description: "Ela deixa de ser usada nos documentos e sai da sua lista, mas o registro é preservado.",
+                            tone: "destructive",
+                            confirmLabel: "Arquivar",
+                          });
+                          if (ok) excluir.mutate(row);
+                        })();
                       }}
                     />
                   ))}

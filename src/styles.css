@@ -1209,6 +1209,49 @@ main > * {
   border-spacing: 0;
   font-size: 12px;
 }
+/* Optional density applies only to frequency sheets; export layouts are independent. */
+.frequency-sheet .erp-grid[data-density="compact"] thead th {
+  padding-left: 5px;
+  padding-right: 5px;
+  font-size: 10px;
+}
+.frequency-sheet .erp-grid[data-density="compact"] tbody td {
+  height: 28px;
+  padding: 2px 4px;
+}
+.frequency-sheet .erp-grid[data-density="compact"] .erp-cell-input {
+  height: 24px;
+}
+.frequency-sheet .erp-grid[data-density="compact"] .erp-cell-textarea {
+  min-height: 24px;
+  height: 24px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+@media (max-width: 767px) {
+  /* No corpo, descongela metadados; cabeçalho e totais continuam sticky. */
+  .frequency-sheet .erp-grid tbody .erp-sticky:not(.erp-sticky-primary) {
+    position: static !important;
+    left: auto !important;
+  }
+  .frequency-sheet .erp-grid thead .erp-sticky:not(.erp-sticky-primary),
+  .frequency-sheet .erp-grid tfoot .erp-sticky:not(.erp-sticky-primary) {
+    left: auto !important;
+  }
+  /* Mantém apenas o nome como referência fixa, liberando espaço para os lançamentos. */
+  .frequency-sheet .erp-grid .erp-sticky-primary {
+    position: sticky !important;
+    left: 0 !important;
+    width: min(44vw, 168px) !important;
+    min-width: 132px !important;
+    max-width: 168px !important;
+    border-right: 1px solid var(--border);
+    box-shadow: 6px 0 8px -6px rgba(15, 23, 42, 0.28);
+  }
+  .frequency-sheet .erp-grid tbody .erp-sticky-primary { z-index: 12; }
+  .frequency-sheet .erp-grid thead .erp-sticky-primary { z-index: 27; }
+  .frequency-sheet .erp-grid tfoot .erp-sticky-primary { z-index: 18; }
+}
 .erp-grid thead th {
   position: sticky;
   top: 0;
@@ -3365,6 +3408,7 @@ button.bg-primary:hover,
   background-color: #0b1220 !important;
 }
 .dark .card, .dark [data-slot="card"], .dark .kpi-card,
+.dark .rounded-lg.border.bg-card,
 .dark .table-container, .dark .filter-bar {
   background-color: #0f172a !important;
   border-color: #1e293b !important;
@@ -3593,16 +3637,16 @@ aside.enterprise-sidebar.is-collapsed .sb-user-card {
    SPRINT FINAL DE RESPONSIVIDADE — Ajustes mobile-first
    ========================================================================== */
 
-/* Em telas <640px, mantém no máximo 2 colunas "sticky" da grade ERP
-   (Nome + Matrícula). As demais colunas voltam a rolar horizontalmente
-   junto com a tabela para não ocupar toda a largura útil do celular. */
+/* Em telas <640px, descongela metadados e preserva somente a coluna
+   principal do nome. A exceção também vale quando ela é a última coluna
+   fixa no modo compacto de Contratados. */
 @media (max-width: 639.98px) {
-  .erp-grid thead th.erp-sticky,
-  .erp-grid tbody td.erp-sticky,
-  .erp-grid tfoot td.erp-sticky,
-  .erp-grid thead th.erp-sticky.erp-sticky-last,
-  .erp-grid tbody td.erp-sticky.erp-sticky-last,
-  .erp-grid tfoot td.erp-sticky.erp-sticky-last {
+  .erp-grid thead th.erp-sticky:not(.erp-sticky-primary),
+  .erp-grid tbody td.erp-sticky:not(.erp-sticky-primary),
+  .erp-grid tfoot td.erp-sticky:not(.erp-sticky-primary),
+  .erp-grid thead th.erp-sticky-last:not(.erp-sticky-primary),
+  .erp-grid tbody td.erp-sticky-last:not(.erp-sticky-primary),
+  .erp-grid tfoot td.erp-sticky-last:not(.erp-sticky-primary) {
     position: static !important;
     left: auto !important;
     box-shadow: none !important;
@@ -3659,4 +3703,1057 @@ textarea:focus-visible,
 [data-slot="skeleton"],
 .skeleton {
   animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* ==========================================================================
+   GRADE ERP — dimensões da folha alinhadas à grade original do Test Buddy.
+   Mantém o feedback de foco e validação do Gestão Saúde, mas recupera
+   cabeçalho, linhas e campos compactos do modelo de referência.
+   ========================================================================== */
+.frequency-sheet .erp-grid[data-density="normal"] table {
+  font-size: 12px;
+}
+.frequency-sheet .erp-grid[data-density="normal"] thead th {
+  height: 30px;
+  padding: 8px 8px;
+  line-height: 1.2;
+}
+.frequency-sheet .erp-grid[data-density="normal"] thead tr:nth-child(2) th {
+  top: 30px;
+}
+.frequency-sheet .erp-grid[data-density="normal"] tbody td {
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 8px;
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-input {
+  height: 30px;
+  min-width: 68px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-input:not(:disabled):not(:focus):not([data-invalid="true"]) {
+  border-color: color-mix(in oklab, var(--border) 72%, transparent);
+  background: color-mix(in oklab, var(--muted) 24%, var(--card));
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-input:not(:disabled):hover {
+  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-input:not(:disabled):focus {
+  border-color: color-mix(in oklab, var(--primary) 65%, transparent);
+  background: var(--card);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 16%, transparent);
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-input[data-invalid="true"] {
+  border-color: var(--warning);
+  background: color-mix(in oklab, var(--warning) 10%, var(--card));
+}
+.frequency-sheet .erp-grid[data-density="normal"] .erp-cell-textarea {
+  min-height: 30px;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+
+/* ==========================================================================
+   GRADE ERP — destaque contínuo da linha em edição.
+   Mantém o estado atual controlado pelo ErpGridProvider; apenas amplia a
+   leitura visual para todas as colunas, inclusive as que rolam horizontalmente.
+   ========================================================================== */
+.frequency-sheet .erp-grid tbody tr[data-active="true"] > td {
+  background-color: color-mix(in oklab, var(--primary) 8%, var(--card)) !important;
+  border-bottom-color: color-mix(in oklab, var(--primary) 24%, var(--border)) !important;
+}
+
+.frequency-sheet .erp-grid tbody tr[data-active="true"] > td:first-child {
+  box-shadow:
+    inset 3px 0 var(--primary),
+    inset 0 1px 0 color-mix(in oklab, var(--primary) 22%, transparent),
+    inset 0 -1px 0 color-mix(in oklab, var(--primary) 22%, transparent);
+}
+
+.dark .frequency-sheet .erp-grid tbody tr[data-active="true"] > td {
+  background-color: color-mix(in oklab, var(--primary) 18%, var(--card)) !important;
+  border-bottom-color: color-mix(in oklab, var(--primary) 38%, var(--border)) !important;
+}
+
+
+/* A identificação do profissional usa a estrutura em blocos do Test Buddy.
+   Nome e cargo são renderizados em linhas independentes pelo componente. */
+.frequency-sheet .frequency-sheet-professional-alert {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  border: 1px solid color-mix(in oklab, var(--warning) 24%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--warning) 9%, var(--card));
+  padding: 1px 7px;
+  color: var(--warning);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+/* ==========================================================================
+   ERP DE FREQUÊNCIA — hierarquia dos cabeçalhos em dois níveis.
+   Mantém alturas e sticky offsets existentes; só organiza a tipografia.
+   ========================================================================== */
+.frequency-sheet .erp-grid thead th {
+  vertical-align: middle;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+}
+
+.frequency-sheet .erp-grid thead th[colspan] {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+
+.frequency-sheet .erp-grid thead tr:nth-child(2) th {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+
+/* ==========================================================================
+   FASE 28 — ergonomia de lançamento e conferência das folhas.
+   Escopo exclusivo de .frequency-sheet: tokens acompanham light/dark mode,
+   sem alterar colunas, cálculos, edição, autosave ou fluxos de envio.
+   ========================================================================== */
+.frequency-sheet .frequency-sheet-header { align-items: center; gap: 1rem; }
+.frequency-sheet .frequency-sheet-header-actions { gap: 0.5rem; }
+.frequency-sheet .frequency-sheet-filters {
+  align-items: end;
+  background: color-mix(in oklab, var(--card) 96%, var(--muted));
+}
+.frequency-sheet .frequency-sheet-filters > div:first-child { padding-bottom: 0.65rem; }
+.frequency-sheet .frequency-sheet-filters label { color: var(--muted-foreground); }
+.frequency-sheet .frequency-sheet-filters input,
+.frequency-sheet .frequency-sheet-filters [data-slot="select-trigger"] {
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+.frequency-sheet .frequency-sheet-filters input:focus-visible,
+.frequency-sheet .frequency-sheet-filters [data-slot="select-trigger"]:focus-visible {
+  outline: none;
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+}
+
+.frequency-sheet .frequency-operational-overview {
+  display: grid; gap: 0.85rem; padding: 0.9rem;
+  border: 1px solid var(--border); border-radius: 1rem;
+  background: color-mix(in oklab, var(--card) 96%, var(--muted));
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.025);
+}
+.frequency-sheet .frequency-operational-overview-header {
+  display: flex; min-width: 0; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 0.75rem;
+}
+.frequency-sheet .frequency-section-eyebrow {
+  display: block; color: var(--foreground); font-size: 0.75rem;
+  font-weight: 700; letter-spacing: 0.045em;
+}
+.frequency-sheet .frequency-section-description {
+  margin-top: 0.2rem; color: var(--muted-foreground);
+  font-size: 0.7rem; line-height: 1.4;
+}
+.frequency-sheet .frequency-unit-status {
+  display: inline-flex; min-height: 2.25rem; max-width: 100%;
+  flex-wrap: wrap; align-items: center; justify-content: flex-start;
+  gap: 0.5rem; padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border); border-radius: 0.75rem;
+  background: var(--background);
+}
+.frequency-sheet .frequency-unit-status-label {
+  color: var(--muted-foreground); font-size: 0.65rem;
+  font-weight: 700; letter-spacing: 0.055em; text-transform: uppercase;
+}
+
+.frequency-sheet .frequency-quality-row {
+  display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 0.75rem;
+}
+.frequency-sheet .frequency-attendance-summary,
+.frequency-sheet .frequency-inconsistencies {
+  min-width: 0; padding: 0.8rem; border: 1px solid var(--border);
+  border-radius: 1rem; background: var(--card);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.025);
+}
+.frequency-sheet .frequency-attendance-summary-header {
+  display: flex; min-width: 0; align-items: center; justify-content: space-between;
+  gap: 0.75rem; margin-bottom: 0.65rem;
+}
+.frequency-sheet .frequency-attendance-selected-name {
+  max-width: min(48%, 16rem); overflow: hidden; padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border); border-radius: 0.6rem;
+  background: var(--muted); color: var(--foreground); font-size: 0.68rem;
+  font-weight: 600; text-overflow: ellipsis; white-space: nowrap;
+}
+.frequency-sheet .frequency-attendance-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem;
+}
+.frequency-sheet .frequency-attendance-metric {
+  display: flex; min-width: 0; min-height: 3.7rem; align-items: center;
+  gap: 0.45rem; padding: 0.55rem; border: 1px solid var(--border);
+  border-radius: 0.75rem; background: color-mix(in oklab, var(--muted) 28%, var(--card));
+}
+.frequency-sheet .frequency-attendance-metric-icon {
+  display: inline-flex; width: 1.8rem; height: 1.8rem; flex: 0 0 1.8rem;
+  align-items: center; justify-content: center; border-radius: 0.55rem;
+  background: var(--muted); color: var(--muted-foreground);
+}
+.frequency-sheet .frequency-attendance-metric[data-tone="success"] .frequency-attendance-metric-icon {
+  background: color-mix(in oklab, var(--success) 13%, var(--card)); color: var(--success);
+}
+.frequency-sheet .frequency-attendance-metric[data-tone="danger"] .frequency-attendance-metric-icon {
+  background: color-mix(in oklab, var(--destructive) 12%, var(--card)); color: var(--destructive);
+}
+.frequency-sheet .frequency-attendance-metric[data-tone="info"] .frequency-attendance-metric-icon {
+  background: color-mix(in oklab, var(--primary) 12%, var(--card)); color: var(--primary);
+}
+.frequency-sheet .frequency-attendance-metric-label {
+  color: var(--muted-foreground); font-size: 0.61rem; font-weight: 650;
+  line-height: 1.2; overflow-wrap: anywhere;
+}
+.frequency-sheet .frequency-attendance-metric-value {
+  margin-top: 0.2rem; color: var(--foreground); font-size: 1.1rem;
+  font-weight: 750; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.frequency-sheet .frequency-inconsistencies {
+  display: flex; min-height: 100%; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 0.75rem;
+}
+.frequency-sheet .frequency-inconsistencies-copy { min-width: 0; flex: 1 1 11rem; }
+.frequency-sheet .frequency-inconsistency-trigger {
+  flex: 0 0 auto; border-color: var(--border); background: var(--background);
+  font-size: 0.72rem; font-weight: 650;
+}
+.frequency-sheet .frequency-inconsistency-trigger:hover {
+  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  background: var(--muted);
+}
+.frequency-sheet .erp-kpi-bar {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.65rem;
+}
+.frequency-sheet .erp-kpi-group {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 0.45rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  background: var(--background);
+}
+.frequency-sheet .erp-kpi-group-title {
+  color: var(--muted-foreground);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.055em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+.frequency-sheet .erp-kpi-group-items {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+  gap: 0.45rem;
+}
+.frequency-sheet .erp-kpi {
+  position: relative; min-width: 0; min-height: 3.65rem;
+  flex-direction: column; align-items: flex-start; justify-content: center;
+  gap: 0.3rem; overflow: hidden; padding: 0.55rem 0.7rem;
+  border-color: var(--border); border-radius: 0.75rem;
+  background: color-mix(in oklab, var(--muted) 24%, var(--card)); box-shadow: none;
+}
+.frequency-sheet .erp-kpi::before {
+  position: absolute; inset: 0 auto 0 0; width: 2px;
+  background: var(--kpi-accent, var(--primary)); content: "";
+}
+.frequency-sheet .erp-kpi[data-tone="ok"] { --kpi-accent: var(--success); }
+.frequency-sheet .erp-kpi[data-tone="info"] { --kpi-accent: var(--primary); }
+.frequency-sheet .erp-kpi[data-tone="warn"] { --kpi-accent: var(--warning); }
+.frequency-sheet .erp-kpi[data-tone="danger"] { --kpi-accent: var(--destructive); }
+.frequency-sheet .erp-kpi .erp-kpi-label {
+  font-size: 0.61rem; letter-spacing: 0.035em; line-height: 1.25;
+}
+.frequency-sheet .erp-kpi .erp-kpi-value {
+  font-size: clamp(1.05rem, 1.5vw, 1.35rem); line-height: 1;
+}
+.frequency-sheet .erp-kpi[data-tone="ok"] .erp-kpi-value { color: var(--success); }
+.frequency-sheet .erp-kpi[data-tone="info"] .erp-kpi-value { color: var(--primary); }
+.frequency-sheet .erp-kpi[data-tone="warn"] .erp-kpi-value { color: var(--warning); }
+.frequency-sheet .erp-kpi[data-tone="danger"] .erp-kpi-value { color: var(--destructive); }
+
+@media (min-width: 1280px) {
+  .frequency-sheet .frequency-quality-row {
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 0.62fr); align-items: stretch;
+  }
+}
+@media (max-width: 1023px) {
+  .frequency-sheet .erp-kpi-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 420px) {
+  .frequency-sheet .erp-kpi-group-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .frequency-sheet .frequency-attendance-summary-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .frequency-sheet .frequency-attendance-selected-name {
+    max-width: 100%;
+  }
+  .frequency-sheet .frequency-attendance-grid { gap: 0.35rem; }
+  .frequency-sheet .frequency-attendance-metric { gap: 0.3rem; padding: 0.45rem; }
+  .frequency-sheet .frequency-attendance-metric-icon {
+    width: 1.55rem; height: 1.55rem; flex-basis: 1.55rem;
+  }
+  .frequency-sheet .frequency-attendance-metric-label { font-size: 0.56rem; }
+}
+
+/* Theme-aware zebra and hover; status/issue/active overlays remain higher priority. */
+.frequency-sheet .erp-grid tbody tr:nth-child(even):not([data-apontamento="true"]):not([data-active="true"]) > td,
+.frequency-sheet .erp-grid tbody tr:nth-child(even):not([data-apontamento="true"]):not([data-active="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--muted) 34%, var(--card)) !important;
+}
+.frequency-sheet .erp-grid tbody tr:hover:not([data-apontamento="true"]):not([data-active="true"]) > td,
+.frequency-sheet .erp-grid tbody tr:hover:not([data-apontamento="true"]):not([data-active="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--primary) 6%, var(--card)) !important;
+}
+
+/* Functional situations keep their semantic tint in either theme. */
+.frequency-sheet .erp-grid tbody tr[data-situacao="ferias"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="ferias"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--info, var(--primary)) 8%, var(--card)) !important;
+}
+.frequency-sheet .erp-grid tbody tr[data-situacao="licenca"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="licenca"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--warning) 9%, var(--card)) !important;
+}
+.frequency-sheet .erp-grid tbody tr[data-situacao="afastado"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="cedido"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="afastado"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky,
+.frequency-sheet .erp-grid tbody tr[data-situacao="cedido"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--destructive) 7%, var(--card)) !important;
+}
+.frequency-sheet .erp-grid tbody tr[data-situacao="desligado"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="inativo"]:not([data-active="true"]):not([data-apontamento="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-situacao="desligado"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky,
+.frequency-sheet .erp-grid tbody tr[data-situacao="inativo"]:not([data-active="true"]):not([data-apontamento="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--muted-foreground) 7%, var(--card)) !important;
+}
+
+/* Highlight the complete issue row (cell backgrounds otherwise mask the tr). */
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"][data-status-linha="rejeitada"]:not([data-active="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"][data-status-linha="rejeitada"]:not([data-active="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--destructive) 9%, var(--card)) !important;
+  border-bottom-color: color-mix(in oklab, var(--destructive) 26%, var(--border)) !important;
+}
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"]:not([data-status-linha="rejeitada"]):not([data-active="true"]) > td,
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"]:not([data-status-linha="rejeitada"]):not([data-active="true"]) > td.erp-sticky {
+  background-color: color-mix(in oklab, var(--warning) 8%, var(--card)) !important;
+  border-bottom-color: color-mix(in oklab, var(--warning) 22%, var(--border)) !important;
+}
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"]:not([data-active="true"]) > td:first-child {
+  box-shadow: inset 3px 0 color-mix(in oklab, var(--warning) 75%, var(--destructive));
+}
+.frequency-sheet .erp-grid tbody tr[data-apontamento="true"][data-status-linha="rejeitada"]:not([data-active="true"]) > td:first-child {
+  box-shadow: inset 3px 0 var(--destructive);
+}
+
+
+/* FASE 28 — cabeçalho reproduz o padrão visual original do Test Buddy. */
+.frequency-sheet .erp-grid thead th.frequency-grid-header-base,
+.frequency-sheet .erp-grid thead th.frequency-grid-header-entry {
+  background: #0f172a !important;
+  color: #ffffff !important;
+  border-color: #334155 !important;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-official {
+  background: #134e4a !important;
+  color: #ccfbf1 !important;
+  border-color: #0f766e !important;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-official-sub {
+  background: #115e59 !important;
+  color: #ffffff !important;
+  border-color: #334155 !important;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-sms {
+  background: #78350f !important;
+  color: #fef3c7 !important;
+  border-color: #b45309 !important;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-sms-sub {
+  background: #92400e !important;
+  color: #ffffff !important;
+  border-color: #334155 !important;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-official,
+.frequency-sheet .erp-grid thead th.frequency-grid-header-sms {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.frequency-sheet .erp-grid thead th.frequency-grid-header-official-sub,
+.frequency-sheet .erp-grid thead th.frequency-grid-header-sms-sub {
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.frequency-sheet .erp-grid .frequency-grid-state-cell {
+  padding: 0.75rem 1rem !important;
+  border-bottom: 0;
+  background: var(--card) !important;
+  text-align: center;
+}
+.frequency-sheet .erp-grid .frequency-grid-state-content {
+  display: flex;
+  min-height: 7rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  color: var(--muted-foreground);
+}
+.frequency-sheet .erp-grid .frequency-grid-state-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+.frequency-sheet .erp-grid .frequency-grid-state-content[data-state="error"] .frequency-grid-state-icon { color: var(--destructive); }
+.frequency-sheet .erp-grid .frequency-grid-state-content[data-filtered="true"] .frequency-grid-state-icon { color: var(--primary); }
+
+.frequency-sheet .erp-grid .frequency-grid-state-title {
+  color: var(--foreground);
+  font-size: 0.8rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.frequency-sheet .erp-grid .frequency-grid-state-description {
+  margin-top: 0.2rem;
+  color: var(--muted-foreground);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+.frequency-sheet .erp-grid .frequency-grid-state-spinner {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 auto;
+  border: 2px solid color-mix(in oklab, var(--primary) 20%, var(--border));
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: frequency-grid-spin 750ms linear infinite;
+}
+@keyframes frequency-grid-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .frequency-sheet .erp-grid .frequency-grid-state-spinner { animation: none; }
+}
+
+
+/* FASE 29 — consulta de profissionais: leitura, filtros e navegação. */
+.frequency-professionals-filters { align-items: end; background: color-mix(in oklab, var(--card) 96%, var(--muted)); }
+.frequency-professionals-filters label { color: var(--muted-foreground); }
+.frequency-professionals-filters input:focus-visible,
+.frequency-professionals-filters [data-slot="select-trigger"]:focus-visible {
+  outline: none;
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+}
+.frequency-professionals-table-wrap { max-height: min(68vh, 720px); overflow: auto; }
+.frequency-professionals-table-wrap table { border-collapse: separate; border-spacing: 0; }
+.frequency-professionals-table-wrap thead th {
+  position: sticky; top: 0; z-index: 4;
+  background: color-mix(in oklab, var(--muted) 88%, var(--card));
+  color: var(--muted-foreground); border-bottom: 1px solid var(--border);
+}
+.frequency-professionals-table-wrap tbody td {
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
+  vertical-align: middle;
+}
+.frequency-professionals-table-wrap tbody tr:nth-child(even) { background: color-mix(in oklab, var(--muted) 22%, var(--card)); }
+.frequency-professionals-table-wrap tbody tr:hover { background: color-mix(in oklab, var(--primary) 5%, var(--card)); }
+.frequency-professionals-actions a,
+.frequency-professionals-actions button { white-space: nowrap; }
+.frequency-professionals-empty {
+  display: flex; min-width: 0; min-height: 6rem; align-items: center; justify-content: center;
+  gap: 0.85rem; padding: 1.25rem; border: 1px dashed var(--border); border-radius: 1rem;
+  background: color-mix(in oklab, var(--card) 95%, var(--muted));
+}
+.frequency-professionals-empty-icon {
+  display: inline-flex; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem;
+  align-items: center; justify-content: center; border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--primary) 10%, var(--card)); color: var(--primary);
+}
+.frequency-professionals-empty-title { color: var(--foreground); font-size: 0.8rem; font-weight: 700; }
+.frequency-professionals-empty-description {
+  margin-top: 0.2rem; color: var(--muted-foreground); font-size: 0.72rem; line-height: 1.45;
+}
+.frequency-professionals-pagination { border-color: var(--border); }
+@media (prefers-reduced-motion: reduce) {
+  .frequency-professionals-table-wrap tbody tr { transition: none !important; }
+}
+
+
+/* FASE 30 — ficha funcional: hierarquia, navegação e consulta responsiva. */
+.professional-detail-page { min-width: 0; }
+.professional-detail-header {
+  background: linear-gradient(
+    125deg,
+    color-mix(in oklab, var(--primary) 5%, var(--card)),
+    var(--card) 48%,
+    color-mix(in oklab, var(--muted) 35%, var(--card))
+  );
+}
+.professional-detail-header-meta-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.18rem;
+  border: 1px solid color-mix(in oklab, var(--border) 82%, transparent);
+  border-radius: 0.7rem;
+  background: color-mix(in oklab, var(--background) 72%, var(--card));
+  padding: 0.55rem 0.7rem;
+}
+.professional-detail-header-meta-item > span {
+  color: var(--muted-foreground);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  line-height: 1.35;
+  text-transform: uppercase;
+}
+.professional-detail-header-meta-item > strong {
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.professional-detail-tabs-viewport {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background: color-mix(in oklab, var(--card) 94%, var(--muted));
+  padding: 0.25rem;
+  scrollbar-width: thin;
+}
+.professional-detail-tabs-list {
+  display: flex;
+  width: max-content;
+  min-width: max-content;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 0.2rem;
+  border: 0;
+  background: transparent;
+}
+.professional-detail-tabs-list > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.professional-detail-toolbar input { min-width: 0; }
+@media (max-width: 420px) {
+  .professional-detail-header-meta { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .professional-detail-tabs-viewport { scroll-behavior: auto; }
+}
+
+
+/* FASE 30 — segunda entrega: hierarquia interna das abas da ficha funcional. */
+.professional-detail-tab-content { min-width: 0; }
+.professional-detail-section-header {
+  display: flex; min-width: 0; align-items: flex-start; gap: 0.9rem;
+  border-bottom: 1px solid var(--border); padding: 0.15rem 0 0.9rem;
+}
+.professional-detail-section-header::before {
+  content: ""; display: block; width: 0.22rem; min-width: 0.22rem;
+  align-self: stretch; border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 75%, var(--border));
+}
+.professional-detail-section-copy { min-width: 0; }
+.professional-detail-section-eyebrow {
+  color: var(--primary); font-size: 0.61rem; font-weight: 800;
+  letter-spacing: 0.12em; line-height: 1.4; text-transform: uppercase;
+}
+.professional-detail-section-copy h2 {
+  margin-top: 0.12rem; color: var(--foreground); font-size: 1rem;
+  font-weight: 750; letter-spacing: -0.02em; line-height: 1.35;
+}
+.professional-detail-section-copy p {
+  margin-top: 0.2rem; color: var(--muted-foreground); font-size: 0.74rem; line-height: 1.5;
+}
+.professional-detail-info-card {
+  min-width: 0; border-color: color-mix(in oklab, var(--border) 86%, transparent);
+  background: var(--card); box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+.professional-detail-card-title {
+  display: flex; align-items: center; gap: 0.55rem; color: var(--foreground); letter-spacing: -0.01em;
+}
+.professional-detail-card-title::before {
+  content: ""; display: block; width: 0.2rem; height: 0.9rem; border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 70%, var(--border));
+}
+.professional-detail-fields { min-width: 0; }
+.professional-detail-field {
+  display: flex; min-width: 0; flex-direction: column; gap: 0.22rem;
+  border: 1px solid color-mix(in oklab, var(--border) 76%, transparent);
+  border-radius: 0.7rem; background: color-mix(in oklab, var(--background) 64%, var(--card));
+  padding: 0.62rem 0.7rem;
+}
+.professional-detail-field-label {
+  color: var(--muted-foreground); font-size: 0.61rem; font-weight: 750;
+  letter-spacing: 0.065em; line-height: 1.35; text-transform: uppercase;
+}
+.professional-detail-field-value {
+  min-width: 0; overflow-wrap: anywhere; color: var(--foreground);
+  font-size: 0.79rem; font-weight: 600; line-height: 1.45;
+}
+.professional-detail-history-item { transition: background-color 140ms ease, border-color 140ms ease; }
+.professional-detail-history-item:hover { background: color-mix(in oklab, var(--primary) 3.5%, var(--card)); }
+.professional-detail-tab-content [data-slot="table-container"],
+.professional-detail-tab-content .overflow-auto { max-width: 100%; scrollbar-width: thin; }
+@media (max-width: 640px) {
+  .professional-detail-section-header { gap: 0.65rem; }
+  .professional-detail-section-copy h2 { font-size: 0.94rem; }
+  .professional-detail-section-copy p { font-size: 0.7rem; }
+  .professional-detail-field { padding: 0.58rem 0.62rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .professional-detail-history-item { transition: none !important; }
+}
+
+
+/* Grade de frequência — acabamento de rolagem inspirado na tabela do Test Buddy. */
+.frequency-sheet .erp-grid {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 36%, var(--border)) transparent;
+}
+.frequency-sheet .erp-grid::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.frequency-sheet .erp-grid::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: transparent;
+}
+.frequency-sheet .erp-grid::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted-foreground) 36%, var(--border));
+  background-clip: padding-box;
+}
+.frequency-sheet .erp-grid:focus-visible {
+  outline: none;
+  border-color: color-mix(in oklab, var(--primary) 48%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 16%, transparent);
+}
+
+/* ==========================================================================
+   GESTÃO DE FREQUÊNCIAS — cockpit compacto e viewport da grade.
+   ========================================================================= */
+.frequency-sheet-command-header {
+  display: flex;
+  min-width: 0;
+  min-height: 44px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  border-bottom: 1px solid var(--border);
+  padding: 0.2rem 0.15rem 0.45rem;
+}
+.frequency-sheet .erp-grid.frequency-grid-viewport {
+  max-height: min(calc(100vh - 190px), calc(100dvh - 190px), 900px) !important;
+  min-height: min(54vh, 420px);
+  overscroll-behavior: contain;
+}
+.frequency-summary-compact {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
+.frequency-summary-compact strong {
+  color: var(--foreground);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 767px) {
+  .frequency-sheet .erp-grid.frequency-grid-viewport {
+    max-height: min(calc(100dvh - 210px), 720px) !important;
+    min-height: 260px;
+  }
+}
+
+.frequency-open-filters {
+  display: grid; gap: 0.85rem; border: 1px solid var(--border); border-radius: 0.9rem;
+  background: var(--card); padding: 0.9rem; box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+/* Fase 53 — cabeçalho operacional, filtros e ferramentas com quebra responsiva previsível. */
+.frequency-sheet .frequency-sheet-command-header--modern {
+  align-items: center;
+  gap: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: color-mix(in oklab, var(--card) 96%, var(--muted));
+  padding: 0.75rem;
+}
+.frequency-sheet .frequency-sheet-command-context {
+  flex: 1 1 28rem;
+  gap: 0.65rem;
+}
+.frequency-sheet .frequency-sheet-context-selectors {
+  flex: 1 1 20rem;
+  margin-left: 0.25rem;
+}
+.frequency-sheet .frequency-sheet-context-selectors > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.frequency-sheet .frequency-sheet-command-actions {
+  flex: 1 1 30rem;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.frequency-sheet .frequency-sheet-header-status {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.25rem;
+}
+.frequency-sheet .frequency-filter-panel {
+  gap: 0.9rem;
+  background: color-mix(in oklab, var(--card) 97%, var(--muted));
+}
+.frequency-sheet .frequency-filter-panel-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+.frequency-sheet .frequency-filter-panel-toolbar {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.7rem;
+}
+.frequency-sheet .frequency-filter-search {
+  position: relative;
+  min-width: 0;
+}
+.frequency-sheet .frequency-filter-search-clear {
+  position: absolute;
+  top: 50%;
+  right: 0.35rem;
+  display: inline-flex;
+  width: 1.8rem;
+  height: 1.8rem;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(-50%);
+  border-radius: 0.45rem;
+  color: var(--muted-foreground);
+}
+.frequency-sheet .frequency-filter-search-clear:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.frequency-sheet .frequency-filter-search-clear:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.frequency-sheet .frequency-filter-results-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+.frequency-sheet .frequency-filter-results {
+  color: var(--muted-foreground);
+  font-size: 0.7rem;
+  font-weight: 650;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.frequency-sheet .frequency-filter-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.frequency-sheet .frequency-filter-field {
+  min-width: 0;
+}
+.frequency-sheet .frequency-filter-field [data-slot="select-trigger"] {
+  width: 100%;
+  min-width: 0;
+}
+.frequency-sheet .frequency-filter-section {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  padding-top: 0.75rem;
+}
+.frequency-sheet .frequency-filter-section-label {
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+}
+.frequency-sheet .frequency-filter-pending-options {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+@media (max-width: 1023px) {
+  .frequency-sheet .frequency-sheet-command-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+  .frequency-sheet .frequency-filter-panel-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .frequency-sheet .frequency-filter-results-actions {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 639px) {
+  .frequency-sheet .frequency-sheet-command-context,
+  .frequency-sheet .frequency-sheet-context-selectors,
+  .frequency-sheet .frequency-sheet-command-actions {
+    flex: 1 1 100%;
+  }
+  .frequency-sheet .frequency-sheet-context-selectors {
+    margin-left: 0;
+  }
+  .frequency-sheet .frequency-sheet-context-selectors > * {
+    flex: 1 1 100%;
+  }
+  .frequency-sheet .frequency-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .frequency-sheet .frequency-filter-results-actions {
+    justify-content: flex-start;
+  }
+  .frequency-sheet .frequency-filter-results {
+    text-align: left;
+  }
+}
+
+/* Fase 53 — barra de ferramentas da grade com ações e resumo em faixas próprias. */
+.frequency-sheet .frequency-grid-tools {
+  display: grid;
+  min-width: 0;
+  gap: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--card);
+  padding: 0.65rem 0.75rem;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+.frequency-sheet .frequency-grid-tools-filter {
+  min-width: 0;
+}
+.frequency-sheet .frequency-grid-tools-main {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem 1rem;
+}
+.frequency-sheet .frequency-grid-tools-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.frequency-sheet .frequency-grid-tools-export {
+  display: inline-flex;
+  min-width: 0;
+}
+.frequency-sheet .frequency-grid-tools-pdf-toggle {
+  max-width: 100%;
+}
+.frequency-sheet .frequency-grid-tools-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem 0.55rem;
+}
+.frequency-sheet .frequency-grid-tools-count {
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.frequency-sheet .frequency-grid-tools-shortcuts {
+  flex: 0 0 auto;
+}
+.frequency-sheet .frequency-grid-tools-shortcuts-content {
+  max-width: min(18rem, calc(100vw - 2rem));
+  white-space: normal;
+}
+@media (max-width: 1023px) {
+  .frequency-sheet .frequency-grid-tools-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .frequency-sheet .frequency-grid-tools-meta {
+    justify-content: flex-start;
+  }
+  .frequency-sheet .frequency-grid-tools-count {
+    text-align: left;
+  }
+}
+@media (max-width: 639px) {
+  .frequency-sheet .frequency-grid-tools-actions > *,
+  .frequency-sheet .frequency-grid-tools-export,
+  .frequency-sheet .frequency-grid-tools-export > * {
+    max-width: 100%;
+  }
+  .frequency-sheet .frequency-grid-tools-count {
+    white-space: normal;
+  }
+}
+.frequency-kpi-panel {
+  display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.75rem;
+  border: 1px solid var(--border); border-radius: 0.9rem; background: var(--card); padding: 0.85rem;
+}
+.frequency-grid-footer-summary {
+  display: grid; min-width: 0; gap: 0.85rem; margin-top: 0.85rem;
+  border: 1px solid var(--border); border-radius: 0.9rem; background: var(--card); padding: 0.9rem;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+.frequency-sheet .frequency-grid-footer-context {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+  padding: 0 0.1rem 0.55rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 78%, transparent);
+}
+
+/* A linha de totais continua no fim natural da tabela; não flutua sobre os lançamentos. */
+.frequency-sheet .erp-grid tfoot td:not(.erp-sticky) {
+  position: static !important;
+  bottom: auto !important;
+  z-index: auto !important;
+}
+.frequency-sheet .erp-grid tfoot td.erp-sticky {
+  bottom: auto !important;
+}
+
+
+/* Fase 50 — sinaliza linhas com alterações locais ainda não confirmadas pelo servidor. */
+.frequency-sheet .erp-grid tbody tr[data-dirty="true"] > td:first-child {
+  box-shadow:
+    inset 3px 0 var(--warning),
+    inset 0 1px 0 color-mix(in oklab, var(--warning) 24%, transparent),
+    inset 0 -1px 0 color-mix(in oklab, var(--warning) 24%, transparent);
+}
+
+.frequency-sheet .erp-grid tbody tr[data-dirty="true"] > td.erp-sticky-primary > .frequency-grid-dirty-indicator {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  transform: translateY(-50%);
+  border: 1px solid color-mix(in oklab, var(--warning) 75%, var(--card));
+  border-radius: 9999px;
+  background: var(--warning);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--warning) 16%, transparent);
+  pointer-events: none;
+}
+
+.frequency-sheet .erp-grid tbody tr[data-dirty="true"] > td.erp-sticky-primary {
+  padding-right: 22px;
+}
+
+/* === Celular nas tarefas críticas (28/12/2026) — bloco aditivo, só telas
+   estreitas; desktop e regras de negócio intactos. === */
+@media (max-width: 767px) {
+  /* Alvo de toque mínimo de 44px em controles interativos */
+  button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]) {
+    min-height: 44px;
+  }
+  [role="tab"] { min-height: 40px; }
+  input, select, textarea { min-height: 44px; }
+  /* Evita zoom automático do iOS ao focar campo (fonte < 16px) */
+  input, select, textarea { font-size: 16px; }
+  /* Texto miúdo sobe para o mínimo legível de 12px */
+  [class*="text-[10px]"] { font-size: 12px !important; }
+  [class*="text-[11px]"] { font-size: 12.5px !important; }
+  /* Tabelas: rolagem horizontal controlada, sem estourar a página */
+  table { font-size: 13px; }
+  .overflow-x-auto, .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  /* Diálogos/sheets ocupam a largura útil sem cortar ações */
+  [role="dialog"] { max-width: calc(100vw - 1rem); }
+}
+
+/* === Tablet + PC (28/12/2026) — uso real é tablet e PC; bloco aditivo,
+   sem mudar regra, dado ou permissão. Celular (<=767px) preservado. === */
+@media (min-width: 768px) and (max-width: 1180px) {
+  /* Alvo de toque mínimo de 40px no tablet */
+  button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]) { min-height: 40px; }
+  [role="tab"] { min-height: 40px; }
+  input, select, textarea { min-height: 40px; font-size: 16px; }
+  [class*="text-[10px]"] { font-size: 12px !important; }
+  [class*="text-[11px]"] { font-size: 12.5px !important; }
+  /* Tabela sem espremer: rolagem horizontal controlada dentro do cartão */
+  table { font-size: 13px; }
+  .overflow-x-auto, .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  [role="dialog"] { max-width: calc(100vw - 2rem); }
+}
+@media (min-width: 1181px) {
+  /* PC: densidade legível — texto miúdo sobe, botão de 32px sobe p/ 36px */
+  [class*="text-[10px]"] { font-size: 12px !important; }
+  [class*="text-[11px]"] { font-size: 12px !important; }
+  button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]) { min-height: 36px; }
+  input, select, textarea { min-height: 36px; }
+  /* Menos filtro antes da tarefa: barra de filtros mais compacta no PC */
+  section[aria-label="Filtros da listagem"] { margin-bottom: 1rem; }
 }

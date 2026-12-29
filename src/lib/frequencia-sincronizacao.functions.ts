@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { reconciliarAprovacaoPorLinhas } from "./frequencia-aprovacao-metadata";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -178,6 +179,7 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
         .from("frequencia_profissional")
         .select(`
           status_linha,
+          analisado_em, analisado_por, aprovada_em, aprovada_por,
           dias_trabalhados, faltas_injustificadas, faltas_justificadas,
           profissionais!inner(setor_id)
         `)
@@ -192,22 +194,37 @@ export const orquestrarSincronizacao = createServerFn({ method: "POST" })
 
       if (lErr) throw lErr;
 
-      // O status oficial é o da própria folha (fonte da verdade do fluxo de
-      // envio/aprovação). Só é promovido a "aprovada" quando todas as linhas
-      // já foram aprovadas — nunca rebaixado, para não desfazer um envio.
+      // O status oficial é o da própria folha (fonte da verdade do fluxo).
+      // Se todas as linhas foram aprovadas, o cabeçalho acompanha a decisão e
+      // herda a data/autor da última linha. Não inventa carimbos ausentes.
       statusOficial = freqBase.status;
       statusLido = freqBase.status;
-      if (linhas && linhas.length > 0) {
-        const statuses = linhas.map((l) => (l as any).status_linha || "pendente");
-        if (statuses.every((s) => s === "aprovada") && (!emRetificacao(statusOficial) || evento === "FOLHA_APROVADA")) statusOficial = "aprovada";
-      }
+      const decisaoLinhas = reconciliarAprovacaoPorLinhas({
+        statusAtual: statusOficial,
+        emRetificacao: emRetificacao(statusOficial),
+        evento,
+        dataAprovacaoAtual: dataAprovacao,
+        aprovadoPorAtual: aprovadaPor,
+        linhas: (linhas ?? []) as Array<{
+          status_linha?: string | null;
+          analisado_em?: string | null;
+          analisado_por?: string | null;
+          aprovada_em?: string | null;
+          aprovada_por?: string | null;
+        }>,
+      });
+      statusOficial = decisaoLinhas.status;
+      dataAprovacao = decisaoLinhas.dataAprovacao;
+      aprovadaPor = decisaoLinhas.aprovadoPor;
 
       totalProfissionais = linhas?.length ?? 0;
 
       dataEnvio = freqBase.data_envio;
       enviadaPor = freqBase.enviada_por;
-      dataAprovacao = freqBase.data_aprovacao;
-      aprovadaPor = freqBase.aprovada_por;
+      // Preserva carimbos do cabeçalho; completa somente os ausentes com
+      // a última decisão real encontrada nas linhas.
+      dataAprovacao = freqBase.data_aprovacao ?? decisaoLinhas.dataAprovacao;
+      aprovadaPor = freqBase.aprovada_por ?? decisaoLinhas.aprovadoPor;
 
       totalDias = linhas?.reduce((acc, curr) => acc + (normalizarParaSoma((curr as any).dias_trabalhados)), 0) ?? 0;
       totalFaltas = linhas?.reduce((acc, curr) => 

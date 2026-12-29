@@ -16,7 +16,7 @@ import { ensurePermission } from "./authz.server";
  */
 const MODELO_PADRAO = "openai/gpt-5.6-sol";
 /** Versão do prompt — registrada na auditoria para rastreabilidade. */
-export const PROMPT_VERSAO = "fopag-visao-2026.08";
+export const PROMPT_VERSAO = "fopag-visao-2026.12";
 
 function modeloConfigurado(): string {
   return (process.env.PISO_FOPAG_MODELO_IA ?? process.env.LOVABLE_AI_MODEL ?? MODELO_PADRAO).trim();
@@ -45,7 +45,7 @@ REGRAS OBRIGATÓRIAS:
 3. O bloco pode começar por "Funcionário(a)", "Funcionário", "Servidor(a)", "Servidor", "Colaborador", "Empregado", "Nome", "Nome do Servidor", "Servidor(a)", "Matrícula", "Cargo", "Lotação", "Ficha Funcional" ou "Registro" — ou estrutura equivalente sem rótulo. Compreenda o layout, não dependa de uma palavra fixa. Preserve a continuidade lógica do documento: as imagens enviadas são páginas consecutivas do MESMO contracheque. Se um bloco de funcionário começar em uma página e continuar na(s) seguinte(s), una automaticamente todas as informações (rubricas, totais, cargo, CPF) em UM ÚNICO registro, nunca em dois. Nunca crie um registro novo a partir de uma continuação sem cabeçalho de identificação.
 4. Extraia SOMENTE profissionais da enfermagem (Enfermeiro(a), Técnico/Técnica de Enfermagem, Auxiliar de Enfermagem, incluindo abreviações como TEC. ENF., AUX. ENFERMAGEM). Ignore completamente qualquer outro cargo (médico, dentista, motorista, professor, administrativo, etc.).
 5. Ordem de decisão para aceitar o registro: Cargo > CPF > Matrícula > Rubricas > Complemento Piso. O cargo é sempre o critério principal.
-6. Para os valores financeiros use SEMPRE a coluna "Integral". Nunca use Base, Referência ou Percentual (exceto para o campo dias_trabalhados).
+6. Para os valores financeiros use SEMPRE a coluna "Valor", que é o PENÚLTIMO número da linha da rubrica. O último número é a coluna "Integral" e NUNCA deve ser usado (ele pode vir colado ao Valor, sem espaço, como nas faltas 5402 — mesmo assim separe os dois e fique com o penúltimo). Nunca use Base, Referência ou Percentual (exceto para o campo dias_trabalhados). O casamento da rubrica é pelo CÓDIGO primeiro; a descrição é só apoio.
 7. Rubrica ausente para o funcionário => 0. Nunca invente valores.
 8. Valores numéricos em ponto decimal (2544.02). CPF apenas dígitos (03106793201).
 
@@ -67,6 +67,8 @@ FORMATO EXATO:
         "dias_trabalhados": { "valor": 30, "origem": "referencia_linha_salario_base", "confidence": 0.98 },
         "tempo_servico": { "valor": 0, "confidence": 0.98 },
         "insalubridade": { "valor": 0, "confidence": 0.98 },
+        "ferias_terco": { "valor": 0, "confidence": 0.98 },
+        "ferias_normais": { "valor": 0, "confidence": 0.98 },
         "adicional_noturno": { "valor": 0, "confidence": 0.98 },
         "hora_extra_100": { "valor": 0, "confidence": 0.98 },
         "hora_extra_50": { "valor": 0, "confidence": 0.98 },
@@ -78,11 +80,12 @@ FORMATO EXATO:
         "grat_nivel_superior": { "valor": 0, "confidence": 0.98 },
         "incentivos": { "valor": 0, "confidence": 0.98 },
         "aux_financeiro": { "valor": 0, "confidence": 0.98 },
+        "aux_fin_piso": { "valor": 0, "confidence": 0.98 },
         "inss": { "valor": 0, "confidence": 0.98 },
         "irrf": { "valor": 0, "confidence": 0.98 },
         "outros_descontos": { "valor": 0, "descricao": "nome do desconto", "confidence": 0.98 },
         "adn_informativo": { "valor": 0, "confidence": 0.98 },
-        "total_positivos": { "valor": 0, "formula": "SOMA(campos B:P)" },
+        "total_positivos": { "valor": 0, "formula": "SOMA(C:Q)" },
         "total_desconto": { "valor": 0, "formula": "INSS + IRRF" },
         "total_proventos_folha": { "valor": 0, "confidence": 0.98 },
         "total_descontos_folha": { "valor": 0, "confidence": 0.98 },
@@ -92,26 +95,32 @@ FORMATO EXATO:
   ]
 }
 
-DICIONÁRIO DE NORMALIZAÇÃO (rubrica → campo):
-salario_base        ← "1 - SALARIO BASE", tipo (P)-Dia
-dias_trabalhados    ← EXTRAÇÃO OBRIGATÓRIA: localize a linha do Salário Base cujo campo "Tipo" ou "Classe" seja "(P) - Dia" ou similar. Extraia o valor numérico EXATAMENTE da coluna "Referência" dessa linha. NUNCA use o valor monetário integral para este campo. Se não encontrar a referência específica de dias, deixe null.
-tempo_servico       ← "GRATIFICACAO TEMPO SERVICO", "ANUENIO", "ADIC. TEMPO"
-insalubridade       ← "INSALUBRIDADE"
-adicional_noturno   ← "ADICIONAL NOTURNO", "AD. NOT."
-hora_extra_50       ← rubrica contendo "50%"
-hora_extra_100      ← rubrica contendo "100%"
-plantao             ← "PLANTAO", "PLANTÃO"
-sobreaviso          ← "SOBREAVISO"
-vale_transporte     ← "VALE TRANSPORTE", "VT"
-grat_funcao_vr      ← "GRATIFICACAO FUNCAO (VR)"
-grat_funcao_pct     ← gratificação de função calculada em % do vencimento base
-grat_nivel_superior ← "GRATIF. DE NIVEL SUPERIOR", "GRAT NIVEL SUP"
-incentivos          ← rubrica nomeada "INCENTIVO" (produtividade/meta) - NUNCA o complemento do piso
-aux_financeiro      ← "COMPLEMENTO FINANCEIRO PISO ENFERMAGEM", "AUX FINANC PISO", "COMPL PISO"
-inss                ← "I.N.S.S", tipo Desconto-Tabela
-irrf                ← "I.R.R.F", tipo Desconto-Tabela
-outros_descontos    ← qualquer desconto que não seja INSS/IRRF (convênio, consignado, empréstimo, etc.)
-adn_informativo     ← campos patronais tipo "Base Patronal RGPS"`;
+DICIONÁRIO DE NORMALIZAÇÃO (código → campo; valor = penúltimo número da linha):
+salario_base        ← código 1 "SALARIO BASE", tipo (P)-Dia. Fora dos positivos.
+dias_trabalhados    ← EXTRAÇÃO OBRIGATÓRIA: localize a linha do Salário Base cujo campo "Tipo" ou "Classe" seja "(P) - Dia" ou similar. Extraia o valor numérico EXATAMENTE da coluna "Referência" dessa linha. NUNCA use o valor monetário para este campo. Se não encontrar a referência específica de dias, deixe null.
+aux_financeiro      ← código 61 "AUX.FINANC."
+tempo_servico       ← códigos 80 + 81 "TEMPO SERV." (some as duas ocorrências)
+insalubridade       ← código 207 "INSALUBRIDADE"
+ferias_terco        ← código 4777 "1/3 FÉRIAS"
+ferias_normais      ← código 4040 "FÉRIAS NORMAIS"
+hora_extra_50       ← código 4020 (HE 50%)
+hora_extra_100      ← código 4010 (HE 100%)
+plantao             ← códigos 285 + 301 "PLANTÃO" (some as duas ocorrências)
+sobreaviso          ← código 299 "SOBREAVISO"
+vale_transporte     ← código 310 "VALE TRANSP."
+grat_funcao_vr      ← código 121 "GRAT.FUN VR"
+grat_funcao_pct     ← códigos 115 + 320 "GRAT.FUN %VB" (some as duas ocorrências)
+grat_nivel_superior ← código 283 "GRAT.NIVEL SUP."
+incentivos          ← códigos 412 + 417 "INCENTIVOS" (some; código 413 NÃO entra)
+aux_fin_piso        ← código 4030 "AUX.FIN.PISO" (salário maternidade)
+adicional_noturno   ← código 109 "ADN" exclusivamente; fora dos positivos. Código 10003 é ignorado.
+inss                ← código 8000 "INSS"
+irrf                ← código 9000 "IRRF"
+outros_descontos    ← sempre 0: consignados, sindicato (6000), ASPEB e faltas (5402) são IGNORADOS e nunca entram; o desconto é só INSS + IRRF.
+adn_informativo     ← sempre 0: código 10003/base patronal é ignorado.
+total_proventos_folha   ← total de proventos impresso no bloco (nome → totais) ou no RESUMO; deve fechar Salário Base + total_positivos + adicional_noturno com diferença R$ 0,00.
+total_descontos_folha   ← total de descontos impresso no bloco/RESUMO.
+valor_liquido_folha     ← líquido impresso no bloco/RESUMO.`;
 
 function mensagemFalha(status: number, detalhe: string): string {
   if (status === 429) {

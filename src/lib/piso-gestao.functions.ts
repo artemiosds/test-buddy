@@ -146,6 +146,69 @@ export const listCompetenciasConsolidadas = createServerFn({ method: "GET" })
     return { competencias: Array.from(set).sort().reverse() };
   });
 
+// --------------------- Resumo por unidade (painel de prazos) ---------------------
+
+/**
+ * Contagens do Piso por unidade para o painel de prazos do mês.
+ * Retorna SOMENTE contagens (elegíveis/importados/pendentes/divergentes):
+ * nenhum valor individual sai do servidor. Exige piso.visualizar ou
+ * profissional.dados_salariais e intersecta com o escopo de unidades do
+ * usuário (master vê todas; os demais, só as unidades vinculadas).
+ * `unidade_ids` do cliente apenas restringe — nunca amplia o escopo.
+ */
+export const getPisoResumoUnidades = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z.object({
+      competencia: z.string().min(1),
+      unidade_ids: z.array(z.string().uuid()).max(500).optional(),
+    }).parse(d ?? {}),
+  )
+  .handler(async ({ data, context }) => {
+    try {
+      await ensurePermission(context.supabase, context.userId, "piso.visualizar");
+    } catch {
+      await ensurePermission(context.supabase, context.userId, "profissional.dados_salariais");
+    }
+    const { data: ctx, error: ctxErro } = await context.supabase.rpc("get_my_user_context");
+    if (ctxErro) throw new Error(ctxErro.message);
+    const isMaster = (ctx as { is_master?: boolean } | null)?.is_master === true;
+    const unidadesEscopo = new Set<string>(
+      Array.isArray((ctx as { unidades?: unknown } | null)?.unidades)
+        ? ((ctx as { unidades: string[] }).unidades)
+        : [],
+    );
+    const solicitadas = data.unidade_ids?.length ? new Set(data.unidade_ids) : null;
+    const permitida = (unidadeId: string | null) => {
+      if (!unidadeId) return false;
+      if (solicitadas && !solicitadas.has(unidadeId)) return false;
+      return isMaster || unidadesEscopo.has(unidadeId);
+    };
+
+    const linhas = await montarLinhas(context.supabase, data.competencia);
+    const porUnidade = new Map<string, {
+      unidade_id: string; elegiveis: number; importados: number; pendentes: number; divergentes: number;
+    }>();
+    let elegiveisSemUnidade = 0;
+    for (const l of linhas) {
+      if (!l.unidade_id) {
+        // Sem unidade vinculada: conta à parte, nunca atribuído a uma unidade.
+        if (isMaster || !solicitadas) elegiveisSemUnidade += 1;
+        continue;
+      }
+      if (!permitida(l.unidade_id)) continue;
+      const atual = porUnidade.get(l.unidade_id) ?? {
+        unidade_id: l.unidade_id, elegiveis: 0, importados: 0, pendentes: 0, divergentes: 0,
+      };
+      atual.elegiveis += 1;
+      if (l.status_importacao === "importado") atual.importados += 1;
+      else atual.pendentes += 1;
+      if (l.divergencia) atual.divergentes += 1;
+      porUnidade.set(l.unidade_id, atual);
+    }
+    return { unidades: Array.from(porUnidade.values()), elegiveisSemUnidade };
+  });
+
 // --------------------------- Histórico do profissional ---------------------------
 
 export const getPisoHistoricoProfissional = createServerFn({ method: "GET" })

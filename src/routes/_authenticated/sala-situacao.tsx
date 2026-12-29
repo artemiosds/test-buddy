@@ -1,5 +1,4 @@
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -31,6 +30,7 @@ import { useIntelligence } from "@/hooks/use-intelligence";
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
 import { useCompetenciasLookup, useUnidadesLookup } from "@/hooks/use-lookups";
 import { ALERT_RULES } from "@/lib/sala-situacao-alerts";
+import { contarBreakdownPorGrupo } from "@/lib/kpis-forca-trabalho";
 import { buildWorkforceAlertItems } from "@/lib/workforce-alerts";
 import {
   workforceFiltersValidator,
@@ -65,7 +65,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-export const Route = createFileRoute("/_authenticated/sala-situacao")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/sala-situacao")({ 
   validateSearch: workforceFiltersValidator,
   search: { middlewares: [retainSearchParams([...WORKFORCE_FILTER_KEYS])] },
   component: () => (
@@ -240,31 +240,41 @@ function SalaSituacaoPage() {
   // KPIs de situação — regra institucional única (kpis-forca-trabalho).
   const sb = a.statusBreakdown.data ?? {};
   const kpisSit = a.kpisSituacao.data;
-  const kpiAtivos = status
-    ? status === "ativo"
-      ? (a.totalProfessionals.data ?? 0)
-      : 0
-    : kpisSit.ativos;
-  const kpiDisponiveis = status
-    ? status === "ativo"
-      ? (a.totalProfessionals.data ?? 0)
-      : 0
-    : kpisSit.disponiveis;
+  const gruposSituacao = contarBreakdownPorGrupo(sb);
+  const totalFiltrado = a.totalProfessionals.data ?? 0;
+  const kpiAtivos = !status
+    ? kpisSit.ativos
+    : status === "ativo"
+      ? totalFiltrado
+      : status === "ferias"
+        ? gruposSituacao.ferias
+        : status === "licenca"
+          ? (sb["licenca_premio"] ?? 0)
+          : 0;
+  // Disponível para escala permanece apenas o exercício pleno; férias e
+  // licença-prêmio entram em Ativos, mas não podem inflar Disponíveis.
+  const kpiDisponiveis = !status
+    ? kpisSit.disponiveis
+    : status === "ativo"
+      ? (sb["ativo"] ?? 0)
+      : 0;
   const kpiAfast = status
-    ? status === "afastado"
-      ? (a.totalProfessionals.data ?? 0)
-      : 0
+    ? status === "afastado" ? totalFiltrado : 0
     : kpisSit.afastados;
   const kpiFerias = status
-    ? status === "ferias"
-      ? (a.totalProfessionals.data ?? 0)
-      : 0
-    : (sb["ferias"] ?? 0);
-  const kpiLic = status
-    ? status === "licenca"
-      ? (a.totalProfessionals.data ?? 0)
-      : 0
-    : (sb["licenca"] ?? 0);
+    ? status === "ativo"
+      ? gruposSituacao.ferias + gruposSituacao.feriasLicencaPremio
+      : status === "ferias"
+        ? totalFiltrado
+        : status === "licenca"
+          ? gruposSituacao.feriasLicencaPremio
+          : 0
+    : gruposSituacao.ferias + gruposSituacao.feriasLicencaPremio;
+  const kpiLic = status === "licenca"
+    ? Math.max(0, totalFiltrado - gruposSituacao.feriasLicencaPremio)
+    : status
+      ? 0
+      : gruposSituacao.licenca;
 
   const alertas = a.alertas.data;
   void alertas;
@@ -414,7 +424,7 @@ function SalaSituacaoPage() {
     <div className="space-y-6 p-4 md:p-6">
       <AtalhosGestaoSaude />
       <PageHeader
-        title={isMasterUser ? "Sala de Situação (Secretaria)" : "Sala de Situação (Unidade)"}
+        title={isMasterUser ? "Situação das unidades (Secretaria)" : "Situação da sua unidade"}
         description={
           isMasterUser
             ? "Painel executivo com visão consolidada da força de trabalho em toda a rede."
@@ -430,9 +440,9 @@ function SalaSituacaoPage() {
                 relatorioPainelAbnt({
                   arquivo: "sala-situacao",
                   titulo: isMasterUser
-                    ? "Sala de Situação (Secretaria)"
-                    : "Sala de Situação (Unidade)",
-                  subtitulo: "Painel executivo da força de trabalho",
+                    ? "Situação das unidades (Secretaria)"
+                    : "Situação da sua unidade",
+                  subtitulo: "Equipe e alertas das unidades",
                   orientacao: "landscape",
                   filtros: [
                     {
@@ -448,7 +458,7 @@ function SalaSituacaoPage() {
                     { label: "Ativos", valor: kpiAtivos.toLocaleString("pt-BR") },
                     { label: "Disponível p/ escala", valor: kpiDisponiveis.toLocaleString("pt-BR") },
                     { label: "Afastados", valor: kpiAfast.toLocaleString("pt-BR") },
-                    { label: "Férias", valor: kpiFerias.toLocaleString("pt-BR") },
+                    { label: "Férias / Licença Prêmio", valor: kpiFerias.toLocaleString("pt-BR") },
                     { label: "Licenças", valor: kpiLic.toLocaleString("pt-BR") },
                     {
                       label: "Pendências vencidas",
@@ -602,6 +612,7 @@ function SalaSituacaoPage() {
           label="Profissionais"
           value={(a.totalProfessionals.data ?? 0).toLocaleString("pt-BR")}
           icon={<Users className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: {} as never })}
           loading={a.totalProfessionals.isLoading}
         />
         <KpiCard
@@ -609,6 +620,7 @@ function SalaSituacaoPage() {
           value={kpiAtivos.toLocaleString("pt-BR")}
           hint="Em exercício + férias + licença prêmio"
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "ativos" } as never })}
           loading={a.statusBreakdown.isLoading}
         />
         <KpiCard
@@ -616,6 +628,7 @@ function SalaSituacaoPage() {
           value={kpiDisponiveis.toLocaleString("pt-BR")}
           hint="Em exercício pleno hoje"
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "disponivel" } as never })}
           loading={a.statusBreakdown.isLoading}
         />
 
@@ -631,10 +644,11 @@ function SalaSituacaoPage() {
           label="Afastados"
           value={kpiAfast.toLocaleString("pt-BR")}
           icon={<UserMinus className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "afastados" } as never })}
           loading={a.statusBreakdown.isLoading}
         />
         <KpiCard
-          label="Férias"
+          label="Férias / Licença Prêmio"
           value={kpiFerias.toLocaleString("pt-BR")}
           icon={<Umbrella className="h-4 w-4" />}
           loading={a.statusBreakdown.isLoading}
@@ -643,18 +657,21 @@ function SalaSituacaoPage() {
           label="Licenças"
           value={kpiLic.toLocaleString("pt-BR")}
           icon={<FileText className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "afastados" } as never })}
           loading={a.statusBreakdown.isLoading}
         />
         <KpiCard
           label="Pendências críticas"
           value={(pendCriticasQ.data?.length ?? 0).toLocaleString("pt-BR")}
           icon={<AlertCircle className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/pendencias", search: { prioridade: "critica" } as never })}
           loading={pendCriticasQ.isLoading}
         />
         <KpiCard
           label="Horas extras (comp.)"
           value={a.totals.horasExtras.toLocaleString("pt-BR")}
           icon={<Clock className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/frequencias" })}
           hint={`Faltas: ${a.totals.faltas.toLocaleString("pt-BR")}`}
         />
         <KpiCard
@@ -663,6 +680,7 @@ function SalaSituacaoPage() {
             competenciaAtiva ? competenciaLabel(competenciaAtiva.mes, competenciaAtiva.ano) : "—"
           }
           icon={<CalendarRange className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/competencias" })}
         />
       </section>
 

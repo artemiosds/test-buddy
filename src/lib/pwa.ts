@@ -1,7 +1,13 @@
 import { toast } from "sonner";
 
 const CHUNK_DESATUALIZADO_RE =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
+  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Failed to load module script|Expected a JavaScript module script|MIME type of "text\/html"|ChunkLoadError|Loading chunk .* failed|dynamically imported module/i;
+
+/** Verdadeiro quando o erro é de chunk de deploy anterior (página aberta antes da publicação). */
+export function ehErroChunkDesatualizado(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return CHUNK_DESATUALIZADO_RE.test(message);
+}
 
 type ChunkRecoveryOptions = {
   beforeReload?: () => boolean | Promise<boolean>;
@@ -15,8 +21,7 @@ export function notificarModuloDesatualizado(
   error: unknown,
   options: ChunkRecoveryOptions = {},
 ): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  if (!CHUNK_DESATUALIZADO_RE.test(message)) return false;
+  if (!ehErroChunkDesatualizado(error)) return false;
 
   toast.error("Nova versão disponível — atualize para continuar.", {
     id: "chunk-desatualizado",

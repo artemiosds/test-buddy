@@ -10,6 +10,7 @@ import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
 import { getAggregatedFrequencies } from "@/lib/analytics-aggregations";
 import { buscarDadosProfissionais, buscarSnapshotsFinanceiros, salarioDoSnapshot, useFolhaFinanceiraParams } from "@/hooks/use-folha-financeira";
 import { brl, calcularFolha, type ResultadoCalculo } from "@/lib/folha-financeira";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 
 type Linha = {
   unidade: string;
@@ -58,6 +59,7 @@ function somar(ls: Linha[]) {
 }
 
 export function ProjecaoFinanceiraPanel() {
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [open, setOpen] = useState(false);
   const [compId, setCompId] = useState("");
   const [regime, setRegime] = useState<"all" | "efetivos" | "contratados">("all");
@@ -153,6 +155,7 @@ export function ProjecaoFinanceiraPanel() {
   const compLabel = comp ? `${String(comp.mes).padStart(2, "0")}/${comp.ano}` : "";
 
   function exportarCsv() {
+    if (!guardExportacao()) return;
     const fmt = (v: number) => v.toFixed(2).replace(".", ",");
     const head = ["Unidade", "Setor", "Profissional", "Matrícula", "Regime", "Cargo", "Origem salário", "Salário base", "Dias trab.", "Faltas injust.", "Atestados", "Desc. faltas", ...COLS.map((c) => c.h)];
     const rows = nominal.map((l) => [
@@ -161,7 +164,8 @@ export function ProjecaoFinanceiraPanel() {
       fmt(l.r.salarioBase), String(l.dias), String(l.faltasInj), String(l.atestado), fmt(l.r.descontoFaltas),
       ...COLS.map((c) => fmt(l.r[c.k] as number)),
     ]);
-    rows.push(["TOTAL", "", "", "", "", "", "", "", "", "", "", "", ...COLS.map((c) => fmt(total[c.k]))]);
+    const totalExportado = somar(nominal);
+    rows.push(["TOTAL (linhas exportadas)", "", "", "", "", "", "", "", "", "", "", "", ...COLS.map((c) => fmt(totalExportado[c.k]))]);
     const csv = [head, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n");
     const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
@@ -172,6 +176,7 @@ export function ProjecaoFinanceiraPanel() {
   }
 
   async function exportarPdf() {
+    if (!guardExportacao()) return;
     const regLabel = regime === "all" ? "Consolidado" : regime === "efetivos" ? "Efetivos" : "Contratados";
     const desc = (total.previdencia ?? 0) + (total.irrf ?? 0) + (total.iss ?? 0) + (total.vOutros ?? 0);
     const porRegime = ["Efetivo", "Contratado"].map((rg) => {
@@ -184,7 +189,7 @@ export function ProjecaoFinanceiraPanel() {
       titulo: "Projeção Financeira da Folha",
       subtitulo: `Competência ${compLabel} — ${regLabel}${unidadeSel === "all" ? "" : ` — ${unidadeSel}`}`,
       orientacao: "landscape",
-      filtros: [{ label: "Competência", valor: compLabel }, { label: "Regime", valor: regLabel }, { label: "Unidade", valor: unidadeSel === "all" ? "Todas as unidades" : unidadeSel }],
+      filtros: [{ label: "Competência", valor: compLabel }, { label: "Regime", valor: regLabel }, { label: "Unidade", valor: unidadeSel === "all" ? "Todas as unidades" : unidadeSel }, ...(busca.trim() ? [{ label: "Busca nominal (memória)", valor: busca.trim() }] : [])],
       kpis: [
         { label: "Profissionais", valor: filtradas.length },
         { label: "Bruto", valor: m(total.bruto) },
@@ -231,6 +236,7 @@ export function ProjecaoFinanceiraPanel() {
       registros: filtradas.length,
       notas: [
         "Projeção gerencial calculada sobre folhas de frequência APROVADAS e regras da Configuração Municipal. Não substitui a folha oficial.",
+        ...(busca.trim() ? [`Memória nominal filtrada pela busca "${busca.trim()}": ${nominal.length} de ${filtradas.length} linha(s). Os consolidados e totais consideram todas as linhas filtradas por regime/unidade.`] : []),
         semBase > 0 ? `${semBase} profissional(is) sem salário definido (próprio ou do cargo) — valores zerados.` : "Todos os profissionais possuem salário base definido.",
         semHistorico > 0 ? `${semHistorico} linha(s) sem registro histórico das regras: calculadas com as regras atuais.` : "Todas as linhas usam as regras gravadas na aprovação.",
       ],
@@ -263,8 +269,8 @@ export function ProjecaoFinanceiraPanel() {
               <option value="all">Todas as unidades</option>
               {unidadesOpc.map((u) => <option key={u} value={u}>{u}</option>)}
             </select>
-            <Button size="sm" variant="outline" onClick={exportarCsv} disabled={!filtradas.length}><Download className="mr-1 h-4 w-4" />CSV</Button>
-            <Button size="sm" variant="outline" onClick={() => void exportarPdf()} disabled={!filtradas.length}><FileText className="mr-1 h-4 w-4" />Imprimir PDF (ABNT)</Button>
+            <Button size="sm" variant="outline" onClick={exportarCsv} disabled={!canExport || !filtradas.length} title={tituloSemPermissao}><Download className="mr-1 h-4 w-4" />CSV</Button>
+            <Button size="sm" variant="outline" onClick={() => void exportarPdf()} disabled={!canExport || !filtradas.length} title={tituloSemPermissao}><FileText className="mr-1 h-4 w-4" />Imprimir PDF (ABNT)</Button>
             <Button size="sm" variant="ghost" asChild><Link to="/configuracao"><Settings2 className="mr-1 h-4 w-4" />Regras</Link></Button>
             {isFetching && <span className="text-xs text-muted-foreground">Calculando…</span>}
           </div>

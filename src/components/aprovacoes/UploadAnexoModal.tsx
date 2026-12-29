@@ -70,15 +70,15 @@ export function UploadAnexoModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[600px]">
-        <DialogHeader>
-          <DialogTitle>{titulo}</DialogTitle>
-          <DialogDescription>
+      <DialogContent className="rounded-2xl sm:max-w-[640px]">
+        <DialogHeader className="pr-8">
+          <DialogTitle className="text-base sm:text-lg">{titulo}</DialogTitle>
+          <DialogDescription className="leading-relaxed">
             Gerencie os documentos e comprovantes vinculados a esta submissão.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="py-4">
+        <div className="py-2">
           <AnexosEntidade
             entidadeId={entidadeId}
             tipoEntidade="frequencia_submissao"
@@ -92,21 +92,25 @@ export function UploadAnexoModal({
         </div>
 
         {podeSolicitar && (
-          <div className="rounded-md border border-dashed border-amber-300 bg-amber-50/60 p-3">
-            <div className="flex items-start gap-2">
-              <MailWarning className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <div className="flex-1 space-y-2">
-                <p className="text-xs text-amber-800">
-                  Se algum anexo aparecer como <strong>Arquivo indisponível</strong>, solicite o
-                  reenvio ao diretor responsável.
-                </p>
-                <div className="flex items-center gap-2">
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.055] p-3 sm:p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                <MailWarning className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1 space-y-2.5">
+                <div>
+                  <p className="text-sm font-semibold text-foreground">Anexos ausentes?</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Se algum documento aparecer como <strong className="font-semibold text-foreground">Arquivo indisponível</strong>, solicite o reenvio ao diretor responsável.
+                  </p>
+                </div>
+                <div className="flex min-h-10 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-muted/40">
                   <Checkbox
                     id="notificar-email-reenvio"
                     checked={notificarEmail}
                     onCheckedChange={(v) => setNotificarEmail(v === true)}
                   />
-                  <Label htmlFor="notificar-email-reenvio" className="text-xs font-normal">
+                  <Label htmlFor="notificar-email-reenvio" className="cursor-pointer text-xs font-normal text-muted-foreground">
                     Notificar também por e-mail (opcional)
                   </Label>
                 </div>
@@ -114,6 +118,7 @@ export function UploadAnexoModal({
                   requireOnline
                   variant="outline"
                   size="sm"
+                  className="h-10 rounded-lg"
                   disabled={mSolicitar.isPending}
                   onClick={() => mSolicitar.mutate()}
                 >
@@ -124,8 +129,8 @@ export function UploadAnexoModal({
           </div>
         )}
 
-        <DialogFooter>
-          <OfflineButton variant="outline" onClick={() => onOpenChange(false)}>
+        <DialogFooter className="gap-2 border-t border-border/60 pt-3 sm:gap-2">
+          <OfflineButton variant="outline" className="h-10 rounded-lg" onClick={() => onOpenChange(false)}>
             Fechar
           </OfflineButton>
         </DialogFooter>

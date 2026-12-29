@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -37,6 +36,7 @@ import {
   type DataTableColumn,
 } from "@/components/shared";
 import { Button } from "@/components/ui/button";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -48,7 +48,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 
-export const Route = createFileRoute("/_authenticated/unidades/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/unidades/$id")({ 
   component: () => (
     <PermissionGate
       permission="unidade.visualizar"
@@ -178,7 +178,7 @@ function UnidadePainelPage() {
         .is("deleted_at", null)
         .order("data_inicio", { ascending: false })
         .limit(5);
-      if (error) return [];
+      if (error) throw error;
       return data ?? [];
     },
     retry: false,
@@ -216,10 +216,20 @@ function UnidadePainelPage() {
   };
 
 
-  const distSetor = useMemo(() => [], []);
-  const distCargo = useMemo(() => [], []);
-  const distVinculo = useMemo(() => [], []);
-  const distStatus = useMemo(() => [], []);
+  const equipeCarregada = useMemo(() => (profsQ.data ?? []) as ProfRow[], [profsQ.data]);
+  const distSetor = useMemo(
+    () => rankBy(equipeCarregada, (p) => p.setor?.nome ?? "Sem setor").slice(0, 10),
+    [equipeCarregada],
+  );
+  const distCargo = useMemo(
+    () => rankBy(equipeCarregada, (p) => p.cargo?.nome ?? "Sem cargo").slice(0, 10),
+    [equipeCarregada],
+  );
+  const distVinculo = useMemo(
+    () => rankBy(equipeCarregada, (p) => p.vinculo?.nome ?? p.vinculo?.natureza ?? "Sem vínculo"),
+    [equipeCarregada],
+  );
+  const distStatus = useMemo(() => rankBy(equipeCarregada, (p) => p.status), [equipeCarregada]);
 
 
   const [teamSearch, setTeamSearch] = useState("");
@@ -241,8 +251,12 @@ function UnidadePainelPage() {
   const compAtivaId = a.competenciaId;
   const ultimaProcessada = ultimaCompQ.data;
 
-  if (unidadeQ.isLoading)
-    return <div className="p-6 text-sm text-muted-foreground">Carregando painel...</div>;
+  if (unidadeQ.isLoading || unidadeQ.isError)
+    return (
+      <div className="p-6">
+        <QueryFeedback loading={unidadeQ.isLoading} error={unidadeQ.isError} onRetry={unidadeQ.refetch} label="o painel da unidade" />
+      </div>
+    );
   if (!u) return <div className="p-6">Unidade não encontrada.</div>;
 
   const teamCols: DataTableColumn<ProfRow>[] = [
@@ -311,7 +325,7 @@ function UnidadePainelPage() {
         <Card>
           <CardContent className="grid gap-3 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
             <InfoItem icon={<Building2 className="h-4 w-4" />} label="Tipo" value={u.tipo_unidade} />
-            <InfoItem icon={<Stethoscope className="h-4 w-4" />} label="Nível de complexidade" value={u.nivel_complexidade} />
+            <InfoItem icon={<Stethoscope className="h-4 w-4" />} label="Nível de complexidade" value={u.nivel_complexidade ? ({ atencao_basica: "Atenção Básica", media_complexidade: "Média Complexidade", alta_complexidade: "Alta Complexidade", apoio: "Apoio", administrativa: "Administrativa" } as Record<string, string>)[u.nivel_complexidade] ?? u.nivel_complexidade : null} />
             <InfoItem icon={<Hash className="h-4 w-4" />} label="CNES" value={u.cnes} mono />
             <InfoItem icon={<IdCard className="h-4 w-4" />} label="CNPJ" value={u.cnpj} mono />
             <InfoItem icon={<Phone className="h-4 w-4" />} label="Telefone" value={u.telefone as string | null} />
@@ -324,41 +338,45 @@ function UnidadePainelPage() {
       </Section>
 
 
+      <QueryFeedback error={summaryQ.isError} onRetry={summaryQ.refetch} label="o resumo da unidade" />
+      <QueryFeedback error={profsQ.isError} onRetry={profsQ.refetch} label="a equipe da unidade" />
+      <QueryFeedback error={setoresListQ.isError} onRetry={setoresListQ.refetch} label="os setores da unidade" />
+
       <Section title="Resumo">
         <KpiGrid>
           <KpiCard
             label="Profissionais"
-            value={counts.total_profissionais}
+            value={summaryQ.isError ? "—" : counts.total_profissionais}
             loading={summaryQ.isLoading}
 
             icon={<Users className="h-4 w-4" />}
           />
           <KpiCard
             label="Ativos"
-            value={counts.ativos}
+            value={summaryQ.isError ? "—" : counts.ativos}
             loading={summaryQ.isLoading}
 
             icon={<UserCheck className="h-4 w-4" />}
           />
-          <KpiCard label="Afastados" value={counts.afastados} loading={summaryQ.isLoading} />
-          <KpiCard label="Férias" value={counts.ferias} loading={summaryQ.isLoading} />
-          <KpiCard label="Licenças" value={counts.licencas} loading={summaryQ.isLoading} />
+          <KpiCard label="Afastados" value={summaryQ.isError ? "—" : counts.afastados} loading={summaryQ.isLoading} />
+          <KpiCard label="Férias" value={summaryQ.isError ? "—" : counts.ferias} loading={summaryQ.isLoading} />
+          <KpiCard label="Licenças" value={summaryQ.isError ? "—" : counts.licencas} loading={summaryQ.isLoading} />
 
           <KpiCard
             label="Setores"
-            value={setoresListQ.data?.length ?? 0}
+            value={setoresListQ.isError ? "—" : (setoresListQ.data?.length ?? 0)}
             loading={setoresListQ.isLoading}
             icon={<Building2 className="h-4 w-4" />}
           />
           <KpiCard
             label="Cargos"
-            value={counts.cargos}
+            value={summaryQ.isError ? "—" : counts.cargos}
             loading={summaryQ.isLoading}
             icon={<Briefcase className="h-4 w-4" />}
           />
           <KpiCard
             label="Funções"
-            value={counts.funcoes}
+            value={summaryQ.isError ? "—" : counts.funcoes}
             loading={summaryQ.isLoading}
 
             icon={<Layers className="h-4 w-4" />}
@@ -367,6 +385,10 @@ function UnidadePainelPage() {
       </Section>
 
       <Section title="Distribuição">
+        <p className="text-xs text-muted-foreground">
+          Contagem da equipe carregada nesta tela (até 200 profissionais). Se a unidade tiver mais,
+          os totais completos estão no Resumo.
+        </p>
         <div className="grid gap-3 md:grid-cols-2">
           <DistCard
             title="Profissionais por Setor (top 10)"
@@ -475,6 +497,8 @@ function UnidadePainelPage() {
           <CardContent>
             {movimentacoesQ.isLoading ? (
               <div className="text-sm text-muted-foreground">Carregando...</div>
+            ) : movimentacoesQ.isError ? (
+              <QueryFeedback error onRetry={movimentacoesQ.refetch} label="as movimentações" />
             ) : (movimentacoesQ.data?.length ?? 0) === 0 ? (
               <EmptyState
                 title="Nenhuma movimentação registrada"

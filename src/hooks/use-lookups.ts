@@ -1,5 +1,7 @@
 import { useQuery, queryOptions } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { aplicarEscopoUnidades, type EscopoUnidades } from "@/lib/escopo-unidades";
+import { caixaAlta } from "@/lib/caixa-alta";
 
 /**
  * Hooks de lookup — listas curtas e estáveis usadas em filtros e selects.
@@ -19,41 +21,49 @@ export type LookupOption = { id: string; nome: string; sigla?: string | null };
 
 export type UnidadeLookup = { id: string; nome: string; sigla: string | null };
 
-export const unidadesLookupOptions = (opts?: { 
-  ativasOnly?: boolean; 
-  unidadesPermitidas?: string[]; 
-  isMaster?: boolean 
-}) =>
+export type UnidadesLookupOpts = {
+  ativasOnly?: boolean;
+  /** Legado: lista de IDs permitidos. Prefira `escopo` (tipado). */
+  unidadesPermitidas?: string[];
+  isMaster?: boolean;
+  /**
+   * Escopo tipado GLOBAL | UNIDADES | NENHUMA. Quando informado, manda:
+   * NENHUMA retorna lista vazia sem consultar — nunca "todas".
+   */
+  escopo?: EscopoUnidades;
+};
+
+export const unidadesLookupOptions = (opts?: UnidadesLookupOpts) =>
   queryOptions({
-    queryKey: ["lookup", "unidades", { 
-      ativas: !!opts?.ativasOnly, 
+    queryKey: ["lookup", "unidades", {
+      ativas: !!opts?.ativasOnly,
       permitidas: opts?.unidadesPermitidas,
-      isMaster: !!opts?.isMaster 
+      isMaster: !!opts?.isMaster,
+      escopo: opts?.escopo ?? null,
     }],
     staleTime: FIVE_MIN,
     queryFn: async () => {
+      if (opts?.escopo?.tipo === "NENHUMA") return [] as UnidadeLookup[];
       let q = supabase
         .from("unidades")
         .select("id, nome, sigla")
         .is("deleted_at", null)
         .order("nome");
-      
-      // Se não for MASTER nem GESTOR e houver unidades permitidas, filtra
-      if (!opts?.isMaster && opts?.unidadesPermitidas && opts.unidadesPermitidas.length > 0) {
+
+      if (opts?.escopo) {
+        q = aplicarEscopoUnidades(q, "id", opts.escopo);
+      } else if (!opts?.isMaster && opts?.unidadesPermitidas && opts.unidadesPermitidas.length > 0) {
+        // Legado sem escopo tipado: só filtra com lista explícita.
         q = q.in("id", opts.unidadesPermitidas);
       }
-      
+
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as UnidadeLookup[];
+      return ((data ?? []) as UnidadeLookup[]).map((u) => ({ ...u, nome: caixaAlta(u.nome) }));
     },
   });
 
-export function useUnidadesLookup(opts?: { 
-  ativasOnly?: boolean; 
-  unidadesPermitidas?: string[]; 
-  isMaster?: boolean 
-}) {
+export function useUnidadesLookup(opts?: UnidadesLookupOpts) {
   return useQuery(unidadesLookupOptions(opts));
 }
 
@@ -78,7 +88,7 @@ export function useSetoresLookup(opts?: { unidadeId?: string | null; isMaster?: 
 
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as SetorLookup[];
+      return ((data ?? []) as SetorLookup[]).map((x) => ({ ...x, nome: caixaAlta(x.nome) }));
     },
   });
 }
@@ -96,7 +106,7 @@ export function useCargosLookup() {
         .is("deleted_at", null)
         .order("nome");
       if (error) throw error;
-      return (data ?? []) as LookupOption[];
+      return ((data ?? []) as LookupOption[]).map((x) => ({ ...x, nome: caixaAlta(x.nome) }));
     },
   });
 }
@@ -112,7 +122,7 @@ export function useFuncoesLookup() {
         .is("deleted_at", null)
         .order("nome");
       if (error) throw error;
-      return (data ?? []) as LookupOption[];
+      return ((data ?? []) as LookupOption[]).map((x) => ({ ...x, nome: caixaAlta(x.nome) }));
     },
   });
 }
@@ -128,7 +138,7 @@ export function useVinculosLookup() {
         .is("deleted_at", null)
         .order("nome");
       if (error) throw error;
-      return (data ?? []) as LookupOption[];
+      return ((data ?? []) as LookupOption[]).map((x) => ({ ...x, nome: caixaAlta(x.nome) }));
     },
   });
 }
@@ -174,7 +184,7 @@ export function useTiposUnidadeLookup() {
         .is("deleted_at", null)
         .order("nome");
       if (error) throw error;
-      return (data ?? []) as LookupOption[];
+      return ((data ?? []) as LookupOption[]).map((x) => ({ ...x, nome: caixaAlta(x.nome) }));
     },
   });
 }
@@ -201,7 +211,7 @@ export function useProfissionaisLookup(opts?: { unidadeId?: string | null; limit
       if (opts?.unidadeId) q = q.eq("unidade_id", opts.unidadeId);
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as ProfissionalLookup[];
+      return ((data ?? []) as ProfissionalLookup[]).map((x) => ({ ...x, nome_completo: caixaAlta(x.nome_completo) }));
     },
   });
 }

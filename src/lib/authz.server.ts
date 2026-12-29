@@ -139,6 +139,8 @@ export const EVENTOS = {
   FREQUENCIA_COM_PENDENCIAS: "frequencia.com_pendencias",
   FREQUENCIA_REABERTA: "frequencia.reaberta",
   FREQUENCIA_ARQUIVADA: "frequencia.arquivada",
+  FREQUENCIA_LINHA_EXCLUIDA: "frequencia.linha_excluida",
+  FREQUENCIA_LINHA_RESTAURADA: "frequencia.linha_restaurada",
 
   // Pendência
   PENDENCIA_CRIADA: "pendencia.criada",
@@ -179,6 +181,7 @@ export type Agregado =
   | "competencia"
   | "frequencia"
   | "frequencia_profissional"
+  | "frequencia_contratados"
   | "pendencia"
   | "usuario"
   | "permissao"

@@ -4,9 +4,11 @@
  * passam pelo cliente publishable (RLS aplica-se ao usuário logado).
  */
 import { supabase } from "@/integrations/supabase/client";
-import { ATIVOS_STATUS, valoresDoFiltroSituacao } from "@/lib/situacao-funcional";
-import { AFASTADOS_STATUS, ehAtivo } from "@/lib/kpis-forca-trabalho";
+import { ATIVOS_STATUS, valoresDoFiltroSituacao, expressaoFiltroSituacao } from "@/lib/situacao-funcional";
+import { AFASTADOS_STATUS, DESLIGADOS_STATUS, ehAtivo } from "@/lib/kpis-forca-trabalho";
 import { derivarSituacao } from "@/lib/situacao-funcional";
+import { aplicarEscopoUnidades, resolverEscopoUnidades } from "@/lib/escopo-unidades";
+import { fetchAllPages } from "@/lib/fetch-all-pages";
 
 export type ProfViewFilters = {
   q?: string | null;
@@ -112,7 +114,7 @@ function applyPreset<Q extends { is: Function; or: Function; eq: Function; in: F
         ]),
       ) as Q;
     case "inativos":
-      return query.or(filtroSituacao(["inativo", "desligado"])) as Q;
+      return query.or(filtroSituacao(DESLIGADOS_STATUS)) as Q;
   }
   return query;
 }
@@ -122,12 +124,7 @@ function applyPreset<Q extends { is: Function; or: Function; eq: Function; in: F
  * `situacao_funcional` → `status` (fallback quando vazia/nula).
  */
 function filtroSituacao(valores: readonly string[]): string {
-  const lista = valores.join(",");
-  return [
-    `situacao_funcional.in.(${lista})`,
-    `and(situacao_funcional.is.null,status.in.(${lista}))`,
-    `and(situacao_funcional.eq.,status.in.(${lista}))`,
-  ].join(",");
+  return expressaoFiltroSituacao(valores) ?? "id.is.null";
 }
 
 export async function listProfissionais(filters: ProfViewFilters, page = 1, pageSize = 25) {
@@ -136,8 +133,8 @@ export async function listProfissionais(filters: ProfViewFilters, page = 1, page
 
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   const base = supabase
     .from("profissionais")
@@ -145,9 +142,7 @@ export async function listProfissionais(filters: ProfViewFilters, page = 1, page
     .is("deleted_at", null);
   let query = applyPreset(base, filters.preset);
 
-  if (!isMaster && userCtx?.unidades?.length > 0) {
-    query = query.in("unidade_id", userCtx.unidades);
-  }
+  query = aplicarEscopoUnidades(query, "unidade_id", escopo);
 
   if (filters.q) {
     const like = `%${filters.q.trim()}%`;
@@ -159,14 +154,13 @@ export async function listProfissionais(filters: ProfViewFilters, page = 1, page
   if (filters.cargoId) query = query.eq("cargo_id", filters.cargoId);
   if (filters.funcaoId) query = query.eq("funcao_id", filters.funcaoId);
   if (filters.vinculoId) query = query.eq("vinculo_id", filters.vinculoId);
-  if (filters.status)
-    query = query.in("status", valoresDoFiltroSituacao(filters.status) as never[]);
-  // A situação pode estar em `situacao_funcional` (quando informada) ou apenas
-  // em `status` — o filtro cobre os dois campos e as variações detalhadas.
+  if (filters.status) {
+    query = query.or(filtroSituacao(valoresDoFiltroSituacao(filters.status)));
+  }
+  // A situação pode estar em `situacao_funcional` ou, quando vazia/nula,
+  // em `status`. O mesmo predicado institucional é usado nos dois filtros.
   if (filters.situacao) {
-    const vals = valoresDoFiltroSituacao(filters.situacao);
-    const lista = vals.join(",");
-    query = query.or(`situacao_funcional.in.(${lista}),status.in.(${lista})`);
+    query = query.or(filtroSituacao(valoresDoFiltroSituacao(filters.situacao)));
   }
 
 
@@ -220,6 +214,25 @@ export async function listProfissionais(filters: ProfViewFilters, page = 1, page
   return { rows: enriched, count: count ?? 0 };
 }
 
+/**
+ * Carrega todos os lotes somente no momento da exportação.
+ * A listagem interativa permanece paginada e reutiliza os filtros da tela.
+ */
+export async function listProfissionaisCompleto(
+  filters: ProfViewFilters,
+  pageSize = 1000,
+): Promise<{ rows: ProfRow[]; count: number }> {
+  const rows: ProfRow[] = [];
+  let count = 0;
+  for (let page = 1; ; page += 1) {
+    const batch = await listProfissionais(filters, page, pageSize);
+    rows.push(...batch.rows);
+    count = batch.count;
+    if (rows.length >= count || batch.rows.length < pageSize || batch.rows.length === 0) break;
+  }
+  return { rows, count };
+}
+
 // -------- Indicadores gerais --------
 
 export type IndicadoresResumo = {
@@ -268,8 +281,13 @@ function faixaEtaria(age: number | null): string {
 }
 
 export async function getIndicadoresResumo(): Promise<IndicadoresResumo> {
+  const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
+  if (userError) throw userError;
+  const escopo = resolverEscopoUnidades(
+    userData as unknown as Parameters<typeof resolverEscopoUnidades>[0],
+  );
   const [
-    profRes,
+    profsData,
     uCount,
     sCount,
     cCount,
@@ -280,24 +298,48 @@ export async function getIndicadoresResumo(): Promise<IndicadoresResumo> {
     setoresAll,
     vinculosAll,
   ] = await Promise.all([
-    supabase
-      .from("profissionais")
-      .select(
-        "id, sexo, data_nascimento, status, unidade_id, setor_id, cargo_id, funcao_id, vinculo_id",
+    // Paginado: soma/distribuição nunca corta no teto do PostgREST.
+    fetchAllPages((from, to) =>
+      aplicarEscopoUnidades(
+        supabase
+          .from("profissionais")
+          .select(
+            "id, sexo, data_nascimento, status, unidade_id, setor_id, cargo_id, funcao_id, vinculo_id",
+          )
+          .is("deleted_at", null),
+        "unidade_id",
+        escopo,
       )
-      .is("deleted_at", null),
-    supabase.from("unidades").select("id", { count: "exact", head: true }).is("deleted_at", null),
-    supabase.from("setores").select("id", { count: "exact", head: true }).is("deleted_at", null),
+        .order("id")
+        .range(from, to),
+    ),
+    aplicarEscopoUnidades(
+      supabase.from("unidades").select("id", { count: "exact", head: true }).is("deleted_at", null),
+      "id",
+      escopo,
+    ),
+    aplicarEscopoUnidades(
+      supabase.from("setores").select("id", { count: "exact", head: true }).is("deleted_at", null),
+      "unidade_id",
+      escopo,
+    ),
     supabase.from("cargos").select("id", { count: "exact", head: true }).is("deleted_at", null),
     supabase.from("funcoes").select("id", { count: "exact", head: true }).is("deleted_at", null),
     supabase.from("cargos").select("id, nome").is("deleted_at", null),
     supabase.from("funcoes").select("id, nome").is("deleted_at", null),
-    supabase.from("unidades").select("id, nome").is("deleted_at", null),
-    supabase.from("setores").select("id, nome").is("deleted_at", null),
+    aplicarEscopoUnidades(
+      supabase.from("unidades").select("id, nome").is("deleted_at", null),
+      "id",
+      escopo,
+    ),
+    aplicarEscopoUnidades(
+      supabase.from("setores").select("id, nome").is("deleted_at", null),
+      "unidade_id",
+      escopo,
+    ),
     supabase.from("vinculos").select("id, nome").is("deleted_at", null),
   ]);
-  if (profRes.error) throw profRes.error;
-  const profs = (profRes.data ?? []) as {
+  const profs = profsData as {
     id: string;
     sexo: string | null;
     data_nascimento: string | null;
@@ -363,24 +405,22 @@ type ProfMini = {
   situacao_funcional: string | null;
 };
 
-async function loadProfissionaisMini(): Promise<ProfMini[]> {
+async function loadProfissionaisMini(unidadeId?: string | null): Promise<ProfMini[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
-  let q = supabase
-    .from("profissionais")
-    .select("id, unidade_id, setor_id, cargo_id, funcao_id, status, situacao_funcional")
-    .is("deleted_at", null);
-
-  if (!isMaster && userCtx?.unidades?.length > 0) {
-    q = q.in("unidade_id", userCtx.unidades);
-  }
-
-  const { data, error } = await q;
-  if (error) throw error;
-  return (data ?? []) as ProfMini[];
+  // Paginado: contagens por unidade/setor/cargo não cortam no teto.
+  const data = await fetchAllPages((from, to) => {
+    let q = supabase
+      .from("profissionais")
+      .select("id, unidade_id, setor_id, cargo_id, funcao_id, status, situacao_funcional")
+      .is("deleted_at", null);
+    q = aplicarEscopoUnidades(q, "unidade_id", escopo, unidadeId);
+    return q.order("id").range(from, to);
+  });
+  return data as ProfMini[];
 }
 
 function countBy<T, K extends string>(rows: T[], keyFn: (r: T) => K | null | undefined) {
@@ -426,11 +466,12 @@ export type UnidadePreset =
 export async function listUnidadesGerencial(
   preset: UnidadePreset = "todas",
   tipo?: string | null,
+  unidadeId?: string | null,
 ): Promise<UnidadeRow[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   let q = supabase
     .from("unidades")
@@ -440,12 +481,11 @@ export async function listUnidadesGerencial(
     .is("deleted_at", null)
     .order("nome");
 
-  if (!isMaster && userCtx?.unidades?.length > 0) {
-    q = q.in("id", userCtx.unidades);
-  }
+  q = aplicarEscopoUnidades(q, "id", escopo);
+  if (unidadeId) q = q.eq("id", unidadeId);
 
   const { data, error } = await q;
-  const profs = await loadProfissionaisMini();
+  const profs = await loadProfissionaisMini(unidadeId);
   const totalMap = countBy(profs, (p) => p.unidade_id);
   // Ativos pela regra institucional única (exercício + férias + licença prêmio).
   const ativoMap = countBy(
@@ -524,8 +564,8 @@ export async function listSetoresGerencial(
 ): Promise<SetorRow[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   let q = supabase
     .from("setores")
@@ -533,11 +573,8 @@ export async function listSetoresGerencial(
     .is("deleted_at", null)
     .order("nome");
 
-  if (unidadeId) {
-    q = q.eq("unidade_id", unidadeId);
-  } else if (!isMaster && userCtx?.unidades?.length > 0) {
-    q = q.in("unidade_id", userCtx.unidades);
-  }
+  q = aplicarEscopoUnidades(q, "unidade_id", escopo);
+  if (unidadeId) q = q.eq("unidade_id", unidadeId);
 
   const { data, error } = await q;
   if (error) throw error;
@@ -548,7 +585,7 @@ export async function listSetoresGerencial(
     unidadeIds.length
       ? supabase.from("unidades").select("id, nome").in("id", unidadeIds)
       : Promise.resolve({ data: [] as { id: string; nome: string }[], error: null as never }),
-    loadProfissionaisMini(),
+    loadProfissionaisMini(unidadeId),
   ]);
   const mU = (uRes.data ?? []).reduce<Record<string, string>>(
     (a, r) => ((a[r.id] = r.nome), a),
@@ -589,11 +626,14 @@ export type CargoRow = {
 
 export type CargoPreset = "todos" | "sem_profissionais" | "com_profissionais";
 
-export async function listCargosGerencial(preset: CargoPreset = "todos"): Promise<CargoRow[]> {
+export async function listCargosGerencial(
+  preset: CargoPreset = "todos",
+  unidadeId?: string | null,
+): Promise<CargoRow[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   const { data, error } = await supabase
     .from("cargos")
@@ -601,8 +641,8 @@ export async function listCargosGerencial(preset: CargoPreset = "todos"): Promis
     .is("deleted_at", null)
     .order("nome");
   if (error) throw error;
-  const profs = await loadProfissionaisMini();
-  // loadProfissionaisMini já respeita o escopo de unidade
+  const profs = await loadProfissionaisMini(unidadeId);
+  // A contagem respeita o escopo de acesso e a unidade selecionada.
   const countMap = countBy(profs, (p) => p.cargo_id);
   let rows: CargoRow[] = (data ?? []).map((c) => ({
     ...c,
@@ -627,11 +667,14 @@ export type FuncaoRow = {
 
 export type FuncaoPreset = "todas" | "sem_profissionais" | "com_profissionais";
 
-export async function listFuncoesGerencial(preset: FuncaoPreset = "todas"): Promise<FuncaoRow[]> {
+export async function listFuncoesGerencial(
+  preset: FuncaoPreset = "todas",
+  unidadeId?: string | null,
+): Promise<FuncaoRow[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   const { data, error } = await supabase
     .from("funcoes")
@@ -639,8 +682,8 @@ export async function listFuncoesGerencial(preset: FuncaoPreset = "todas"): Prom
     .is("deleted_at", null)
     .order("nome");
   if (error) throw error;
-  const profs = await loadProfissionaisMini();
-  // loadProfissionaisMini já respeita o escopo de unidade
+  const profs = await loadProfissionaisMini(unidadeId);
+  // A contagem respeita o escopo de acesso e a unidade selecionada.
   const countMap = countBy(profs, (p) => p.funcao_id);
   let rows: FuncaoRow[] = (data ?? []).map((f) => ({
     ...f,
@@ -682,8 +725,8 @@ export type OrgUnidade = {
 export async function getOrganograma(unidadeId?: string | null): Promise<OrgUnidade[]> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
   const [uRes, sRes, pRes, cRes, fRes] = await Promise.all([
     (() => {
@@ -691,11 +734,8 @@ export async function getOrganograma(unidadeId?: string | null): Promise<OrgUnid
         .from("unidades")
         .select("id, nome, sigla, responsavel_nome")
         .is("deleted_at", null);
-      if (unidadeId) {
-        q = q.eq("id", unidadeId);
-      } else if (!isMaster && userCtx?.unidades?.length > 0) {
-        q = q.in("id", userCtx.unidades);
-      }
+      q = aplicarEscopoUnidades(q, "id", escopo);
+      if (unidadeId) q = q.eq("id", unidadeId);
       return q.order("nome");
     })(),
     (() => {
@@ -703,11 +743,8 @@ export async function getOrganograma(unidadeId?: string | null): Promise<OrgUnid
         .from("setores")
         .select("id, nome, unidade_id, responsavel_nome")
         .is("deleted_at", null);
-      if (unidadeId) {
-        q = q.eq("unidade_id", unidadeId);
-      } else if (!isMaster && userCtx?.unidades?.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades);
-      }
+      q = aplicarEscopoUnidades(q, "unidade_id", escopo);
+      if (unidadeId) q = q.eq("unidade_id", unidadeId);
       return q.order("nome");
     })(),
     (() => {
@@ -715,11 +752,8 @@ export async function getOrganograma(unidadeId?: string | null): Promise<OrgUnid
         .from("profissionais")
         .select("id, nome_completo, unidade_id, setor_id, cargo_id, funcao_id, status")
         .is("deleted_at", null);
-      if (unidadeId) {
-        q = q.eq("unidade_id", unidadeId);
-      } else if (!isMaster && userCtx?.unidades?.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades);
-      }
+      q = aplicarEscopoUnidades(q, "unidade_id", escopo);
+      if (unidadeId) q = q.eq("unidade_id", unidadeId);
       return q.order("nome_completo");
     })(),
     supabase.from("cargos").select("id, nome").is("deleted_at", null),
@@ -782,13 +816,17 @@ export async function getOrganograma(unidadeId?: string | null): Promise<OrgUnid
 // -------- Piso Gerencial (competências, comparativo, divergências, log) --------
 
 export async function listPisoCompetencias(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("piso_enfermagem")
-    .select("competencia")
-    .not("competencia", "is", null);
-  if (error) throw error;
+  // Paginado: competência antiga não some por corte no teto do PostgREST.
+  const data = await fetchAllPages((from, to) =>
+    supabase
+      .from("piso_enfermagem")
+      .select("competencia")
+      .not("competencia", "is", null)
+      .order("id")
+      .range(from, to),
+  );
   const set = new Set<string>();
-  for (const r of data ?? []) if (r.competencia) set.add(r.competencia);
+  for (const r of data) if (r.competencia) set.add(r.competencia);
   return Array.from(set).sort().reverse();
 }
 
@@ -804,12 +842,16 @@ export type PisoResumo = {
 };
 
 export async function getPisoResumo(competencia: string): Promise<PisoResumo> {
-  const { data, error } = await supabase
-    .from("piso_enfermagem")
-    .select("status_match, valor_final, valor_liquido, piso_complementacao")
-    .eq("competencia", competencia);
-  if (error) throw error;
-  const rows = data ?? [];
+  // Paginado: as somas do Piso consideram TODOS os registros da
+  // competência, sem corte silencioso no teto do PostgREST.
+  const rows = await fetchAllPages((from, to) =>
+    supabase
+      .from("piso_enfermagem")
+      .select("status_match, valor_final, valor_liquido, piso_complementacao")
+      .eq("competencia", competencia)
+      .order("id")
+      .range(from, to),
+  );
   const somaFinal = rows.reduce((a, r) => a + Number(r.valor_final ?? 0), 0);
   const somaLiquido = rows.reduce((a, r) => a + Number(r.valor_liquido ?? 0), 0);
   const somaPiso = rows.reduce((a, r) => a + Number(r.piso_complementacao ?? 0), 0);
@@ -844,18 +886,17 @@ export async function comparePisoCompetencias(
   compA: string,
   compB: string,
 ): Promise<PisoComparRow[]> {
-  const [aRes, bRes] = await Promise.all([
-    supabase
-      .from("piso_enfermagem")
-      .select("cpf, nome, unidade, cargo, valor_final")
-      .eq("competencia", compA),
-    supabase
-      .from("piso_enfermagem")
-      .select("cpf, nome, unidade, cargo, valor_final")
-      .eq("competencia", compB),
-  ]);
-  if (aRes.error) throw aRes.error;
-  if (bRes.error) throw bRes.error;
+  // Paginado dos dois lados: comparativo completo, sem corte silencioso.
+  const carregar = (competencia: string) =>
+    fetchAllPages((from, to) =>
+      supabase
+        .from("piso_enfermagem")
+        .select("cpf, nome, unidade, cargo, valor_final")
+        .eq("competencia", competencia)
+        .order("id")
+        .range(from, to),
+    );
+  const [aData, bData] = await Promise.all([carregar(compA), carregar(compB)]);
 
   type Rec = {
     cpf: string;
@@ -864,7 +905,7 @@ export async function comparePisoCompetencias(
     cargo: string | null;
     valor: number;
   };
-  const norm = (rows: typeof aRes.data): Rec[] =>
+  const norm = (rows: typeof aData): Rec[] =>
     (rows ?? [])
       .filter((r) => r.cpf)
       .map((r) => ({
@@ -874,8 +915,8 @@ export async function comparePisoCompetencias(
         cargo: r.cargo,
         valor: Number(r.valor_final ?? 0),
       }));
-  const A = norm(aRes.data);
-  const B = norm(bRes.data);
+  const A = norm(aData);
+  const B = norm(bData);
   const mA = new Map(A.map((r) => [r.cpf, r] as const));
   const mB = new Map(B.map((r) => [r.cpf, r] as const));
   const cpfs = new Set<string>([...mA.keys(), ...mB.keys()]);
@@ -916,16 +957,18 @@ export async function listPisoDivergencias(
   competencia: string,
   tipo: "divergentes" | "nao_encontrados" | "todos" = "todos",
 ): Promise<PisoDivergencia[]> {
-  let q = supabase
-    .from("piso_enfermagem")
-    .select("id, cpf, nome, matricula, unidade, cargo, status_match, valor_final")
-    .eq("competencia", competencia);
-  if (tipo === "divergentes") q = q.in("status_match", ["divergente", "divergent"]);
-  else if (tipo === "nao_encontrados") q = q.in("status_match", ["nao_encontrado", "not_found"]);
-  else q = q.not("status_match", "in", "(ok,matched)");
-  const { data, error } = await q.order("nome");
-  if (error) throw error;
-  return (data ?? []) as PisoDivergencia[];
+  // Paginado: lista/exportação de divergências completa.
+  const data = await fetchAllPages((from, to) => {
+    let q = supabase
+      .from("piso_enfermagem")
+      .select("id, cpf, nome, matricula, unidade, cargo, status_match, valor_final")
+      .eq("competencia", competencia);
+    if (tipo === "divergentes") q = q.in("status_match", ["divergente", "divergent"]);
+    else if (tipo === "nao_encontrados") q = q.in("status_match", ["nao_encontrado", "not_found"]);
+    else q = q.not("status_match", "in", "(ok,matched)");
+    return q.order("nome").order("id").range(from, to);
+  });
+  return data as PisoDivergencia[];
 }
 
 export type PisoHistoricoRow = {
@@ -942,15 +985,23 @@ export type PisoHistoricoRow = {
   modelo: string;
 };
 
-export async function listPisoHistorico(limit = 50): Promise<PisoHistoricoRow[]> {
-  const { data, error } = await supabase
-    .from("historico_importacoes")
-    .select(
-      "id, nome_arquivo, competencia, data_importacao, importado_por, status, total_registros, registros_importados, registros_divergentes, registros_nao_encontrados, modelo",
-    )
-    .eq("tipo_arquivo", "piso_enfermagem")
-    .order("data_importacao", { ascending: false })
-    .limit(limit);
-  if (error) throw error;
-  return (data ?? []) as PisoHistoricoRow[];
+/**
+ * Histórico completo de importações do Piso, paginado.
+ * Sem `limit`, retorna tudo (somas do relatório não cortam em 100);
+ * com `limit`, retorna só as mais recentes até esse teto declarado.
+ */
+export async function listPisoHistorico(limit?: number): Promise<PisoHistoricoRow[]> {
+  const data = await fetchAllPages((from, to) =>
+    supabase
+      .from("historico_importacoes")
+      .select(
+        "id, nome_arquivo, competencia, data_importacao, importado_por, status, total_registros, registros_importados, registros_divergentes, registros_nao_encontrados, modelo",
+      )
+      .eq("tipo_arquivo", "piso_enfermagem")
+      .order("data_importacao", { ascending: false })
+      .order("id")
+      .range(from, to),
+  );
+  const rows = data as PisoHistoricoRow[];
+  return limit != null ? rows.slice(0, limit) : rows;
 }

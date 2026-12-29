@@ -22,14 +22,20 @@ import { supabase } from "@/integrations/supabase/client";
 import { getSignatureSignedUrl, isVirtualSignature } from "@/lib/assinatura-storage";
 import { useCurrentUser } from "@/hooks/use-permissions";
 import { registrarDocumentoAssinado, armazenarPdfAssinado } from "@/lib/pdf-signature";
+import { useTermoAceite } from "@/components/documentos/termo-aceite-provider";
 
 interface PDFSignatureEditorProps {
   fileUrl: string;
   fileName: string;
+  /** Documento interno de origem (documentos_assinados.id), quando houver. */
+  documentoId?: string;
 }
 
-export function PDFSignatureEditor({ fileUrl, fileName }: PDFSignatureEditorProps) {
+export function PDFSignatureEditor({ fileUrl, fileName, documentoId }: PDFSignatureEditorProps) {
   const { data: me } = useCurrentUser();
+  const pedirTermoAceite = useTermoAceite();
+  // Cópia gerada sem registro oficial confirmado: só baixa rotulada.
+  const [copiaNaoRegistrada, setCopiaNaoRegistrada] = useState<Blob | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfDoc, setPdfDoc] = useState<any>(null);
@@ -142,11 +148,31 @@ export function PDFSignatureEditor({ fileUrl, fileName }: PDFSignatureEditorProp
     setSignatures(signatures.map(s => s.id === id ? { ...s, ...patch } : s));
   };
 
+  const baixarBlob = (blob: Blob, nome: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = nome;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSave = async () => {
     if (signatures.length === 0) {
       toast.error("Adicione pelo menos uma assinatura.");
       return;
     }
+
+    // P0 28/12/2026: aceite real do usuário, nunca true fixo no código.
+    const aceitou = await pedirTermoAceite({
+      nome: me?.nome_completo,
+      documento: fileName,
+    });
+    if (!aceitou) {
+      toast.error("Assinatura cancelada: o termo não foi aceito.");
+      return;
+    }
+    setCopiaNaoRegistrada(null);
 
     try {
       setGenerating(true);
@@ -165,32 +191,42 @@ export function PDFSignatureEditor({ fileUrl, fileName }: PDFSignatureEditorProp
       }));
 
       const signedBlob = await applySignaturesToPdf(pdfBuffer, pdfSignatures);
-      
-      // Registrar na auditoria/documentos_assinados se houver institucional
-      const hasInst = signatures.find(s => s.type === "institutional");
-      if (hasInst) {
-         try {
-           const sigRes = await registrarDocumentoAssinado({
-             tipo: "pdf_assinatura_livre",
-             descricao: `Assinatura em PDF: ${fileName}`,
-             dados: { fileName, pages: numPages, signatureCount: signatures.length },
-             termoAceite: true
-           });
-           await armazenarPdfAssinado(sigRes, signedBlob);
-         } catch (e) {
-           console.error("Erro auditoria:", e);
-         }
-      }
 
-      // Download
-      const url = URL.createObjectURL(signedBlob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fileName.replace(".pdf", "_assinado.pdf");
-      link.click();
-      URL.revokeObjectURL(url);
-      
-      toast.success("PDF assinado com sucesso!");
+      // P0 28/12/2026: toda assinatura (institucional ou por imagem) registra
+      // o documento oficial. Sucesso/download oficial só com registro E
+      // armazenamento confirmados; se falhar, erro claro e cópia rotulada.
+      try {
+        const sigRes = await registrarDocumentoAssinado({
+          tipo: "pdf_assinatura_livre",
+          referencia_id: documentoId ?? null,
+          descricao: `Assinatura em PDF: ${fileName}`,
+          dados: {
+            fileName,
+            pages: numPages,
+            signatureCount: signatures.length,
+            tiposAssinatura: signatures.map((s) => s.type),
+            documentoOrigemId: documentoId ?? null,
+          },
+          termoAceite: aceitou,
+        });
+        const armazenado = await armazenarPdfAssinado(sigRes, signedBlob);
+        if (!armazenado) {
+          throw new Error(
+            "O registro foi criado, mas o PDF assinado não pôde ser guardado. " +
+              "Não use esta cópia como oficial; tente novamente.",
+          );
+        }
+        baixarBlob(signedBlob, fileName.replace(/\.pdf$/i, "_assinado.pdf"));
+        toast.success(`PDF assinado e registrado oficialmente (registro ${sigRes.id}).`);
+      } catch (e) {
+        console.error("Erro no registro oficial:", e);
+        setCopiaNaoRegistrada(signedBlob);
+        toast.error(
+          e instanceof Error
+            ? `Registro oficial não confirmado: ${e.message}`
+            : "Registro oficial não confirmado. O PDF não é oficial.",
+        );
+      }
     } catch (err) {
       console.error("Erro ao gerar PDF:", err);
       toast.error("Falha ao gerar o PDF assinado.");
@@ -252,14 +288,35 @@ export function PDFSignatureEditor({ fileUrl, fileName }: PDFSignatureEditorProp
         </div>
 
         <div className="mt-8 pt-4 border-t space-y-2">
-          <Button 
-            className="w-full" 
+          <Button
+            className="w-full"
             onClick={handleSave}
             disabled={generating || signatures.length === 0}
           >
             {generating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
             Gerar PDF Assinado
           </Button>
+          {copiaNaoRegistrada && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs space-y-2">
+              <p className="font-medium text-destructive">
+                O registro oficial não foi confirmado. Esta cópia NÃO é um
+                documento oficial registrado.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="w-full"
+                onClick={() =>
+                  baixarBlob(
+                    copiaNaoRegistrada,
+                    fileName.replace(/\.pdf$/i, "_NAO_REGISTRADO.pdf"),
+                  )
+                }
+              >
+                Baixar cópia NÃO registrada
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 

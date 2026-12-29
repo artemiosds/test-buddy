@@ -8,6 +8,35 @@ import { logger } from "@/lib/logger";
 import { auditClient, AUDIT_ACOES } from "@/lib/audit-client";
 import { useServerFn } from "@tanstack/react-start";
 import { consumeBackupCodeAndUnenroll, countBackupCodes } from "@/lib/mfa-backup-codes.functions";
+import { telaInicialDoPerfil, type DestinoInicial } from "@/lib/tela-inicial-perfil";
+
+/**
+ * Destino pós-login: a tarefa principal do perfil (tela inicial por perfil),
+ * respeitando as permissões concedidas. Qualquer falha na consulta volta
+ * para o Início — o login nunca fica preso por causa do redirecionamento,
+ * e nenhuma tela permitida é retirada do menu.
+ */
+async function destinoPosLogin(perfilCodigo?: string | null, isMaster?: boolean): Promise<DestinoInicial> {
+  try {
+    let perfil = perfilCodigo ?? null;
+    let master = isMaster === true;
+    if (!perfil) {
+      const { data: ctx } = await supabase.rpc("get_my_user_context");
+      perfil = (ctx as any)?.perfil_codigo ?? null;
+      master = master || (ctx as any)?.is_master === true;
+    }
+    const { data: userData } = await supabase.auth.getUser();
+    const jwtPerms = userData.user?.app_metadata?.permissions;
+    let permissoes: string[] = Array.isArray(jwtPerms) ? jwtPerms : [];
+    if (!Array.isArray(jwtPerms)) {
+      const { data } = await supabase.rpc("get_my_permissions");
+      permissoes = Array.isArray(data) ? (data as string[]) : [];
+    }
+    return telaInicialDoPerfil(perfil, permissoes, master).destino;
+  } catch {
+    return "/";
+  }
+}
 
 export const Route = createFileRoute("/auth")({
   // Renderizada apenas no cliente: evita hydration mismatch quando o
@@ -104,7 +133,10 @@ function AuthPage() {
               return;
             }
           }
-          navigate({ to: "/", replace: true });
+          navigate({
+            to: await destinoPosLogin(userCtx?.perfil_codigo, userCtx?.is_master === true),
+            replace: true,
+          });
 
         } catch (err) {
           logger.error("auth.redirect_check_failed", { error: err });
@@ -161,7 +193,7 @@ function AuthPage() {
       });
       if (error) throw error;
       void auditClient.login(AUDIT_ACOES.MFA_VERIFICADO);
-      navigate({ to: "/" });
+      navigate({ to: await destinoPosLogin() });
     } catch (err) {
       void auditClient.action(AUDIT_ACOES.MFA_FALHA, {
         contexto: { message: err instanceof Error ? err.message : "erro" },
@@ -192,7 +224,7 @@ function AuthPage() {
       setRecoveryMode(false);
       setRecoveryCode("");
       setMfaCode("");
-      setTimeout(() => navigate({ to: "/" }), 800);
+      setTimeout(() => { void destinoPosLogin().then((to) => navigate({ to })); }, 800);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível validar o código");
     } finally {
@@ -246,7 +278,9 @@ function AuthPage() {
             await startMfaChallenge();
           } else {
             void auditClient.login(AUDIT_ACOES.LOGIN_SUCESSO);
-            navigate({ to: "/" });
+            navigate({
+              to: await destinoPosLogin(userCtx?.perfil_codigo, userCtx?.is_master === true),
+            });
           }
         } else {
           void auditClient.login(AUDIT_ACOES.LOGIN_SUCESSO);

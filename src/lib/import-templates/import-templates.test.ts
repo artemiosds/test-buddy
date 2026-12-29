@@ -224,3 +224,23 @@ describe("template PADRAO ADM (CER)", () => {
     expect(aoa[1][12]).toEqual({ f: "SUM(H2,L2)" });
   });
 });
+
+describe.each([
+  ["HMO", calcularHmo, montarPlanilhaHmo],
+  ["HMSDS", calcularHmsds, montarPlanilhaHmsds],
+] as const)("exportação consistente %s", (_name, calculate, exportRows) => {
+  it.each([
+    [300, 100, 400], [0, 100, 100], [300, 0, 300], [0, 0, 0], ["300,25", "100,50", 400.75],
+  ])("consolida plantão %s e sobreaviso %s uma única vez", (plantao, sobreaviso, expected) => {
+    const row = calculate({ nome: "TESTE", cargo: "ENFERMEIRO", salario_base: 3000, insalubridade: 500, hora_extra_50: 200, plantao, sobreaviso, incentivo: 2068.79 });
+    const source = { ...row };
+    const live = exportRows([row]);
+    const numeric = exportRows([row], { formulas: false });
+    expect(live[1][9]).toBe(expected);
+    expect(numeric[1][9]).toBe(expected);
+    expect(numeric[1][10]).toBe(row.total_proventos);
+    expect(Number(numeric[1][5]) + Number(numeric[1][6]) + Number(numeric[1][7]) + Number(numeric[1][8]) + Number(numeric[1][9])).toBeCloseTo(Number(row.total_proventos), 2);
+    expect(row).toEqual(source);
+    expect(exportRows([row])).toEqual(live);
+  });
+});

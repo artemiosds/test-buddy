@@ -1,3 +1,4 @@
+import { frequencyPrintAutoFit, frequencyPrintLayout } from "@/lib/frequency-print-layout";
 import { extrairSiglaOuNome } from "@/lib/lotacao-formatador";
 /**
  * Gerador de PDF "Folha de Efetivos Aprovada" — réplica visual do padrão AGILIBlue.
@@ -80,6 +81,7 @@ export type FolhaOficialInput = {
   secretariaId?: string | null;
   unidadeId?: string | null;
   frequenciaId?: string | null;
+  compacto?: boolean;
 };
 
 
@@ -249,7 +251,13 @@ function quebrarTextoPorLargura(
   return linhas;
 }
 
-function calcularAlturaLinha(doc: jsPDF, item: ItemFolha): number {
+function calcularAlturaLinha(
+  doc: jsPDF,
+  item: ItemFolha,
+  alturaMinima = LINHA_ALTURA,
+  compactoDenso = false,
+  fonteDensa = 5,
+): number {
   const t = item.totais;
   const situacao = item.profissional.situacao;
   const isStatus = situacao && situacao !== "Ativo";
@@ -276,7 +284,7 @@ function calcularAlturaLinha(doc: jsPDF, item: ItemFolha): number {
     incent: fmt(t.incentivo),
   };
 
-  let maxAltura = LINHA_ALTURA;
+  let maxAltura = alturaMinima;
 
   for (const c of COLS) {
     if (c.key === "matricula" || c.key === "nome") continue;
@@ -291,7 +299,7 @@ function calcularAlturaLinha(doc: jsPDF, item: ItemFolha): number {
           c.w - PADDING_CELULA * 2,
           LINHA_ALTURA_MAX - PADDING_CELULA * 2,
         )
-      : 8;
+      : compactoDenso ? fonteDensa : 8;
     const lineHeight = ptToMm(fontSize) * 1.1;
     const maxWidth = c.w - PADDING_CELULA * 2;
     doc.setFontSize(fontSize);
@@ -478,10 +486,17 @@ function drawTableHeader(doc: jsPDF, y: number): number {
 
 /* -------------------- Linha do profissional -------------------- */
 
-function drawProfissionalRow(doc: jsPDF, y: number, item: ItemFolha): number {
+function drawProfissionalRow(
+  doc: jsPDF,
+  y: number,
+  item: ItemFolha,
+  alturaMinima = LINHA_ALTURA,
+  compactoDenso = false,
+  fonteDensa = 5,
+): number {
   const startX = MARGEM;
   let xCursor = startX;
-  const h = calcularAlturaLinha(doc, item);
+  const h = calcularAlturaLinha(doc, item, alturaMinima, compactoDenso, fonteDensa);
   const halfH = h / 2;
 
   doc.setDrawColor(...COR_BORDA);
@@ -514,47 +529,50 @@ function drawProfissionalRow(doc: jsPDF, y: number, item: ItemFolha): number {
 
   for (const c of COLS) {
     doc.rect(xCursor, y, c.w, h);
+    const baselineSuperior = compactoDenso ? y + halfH / 2 + 0.55 : y + halfH - 1.5;
+    const baselineInferior = compactoDenso ? y + halfH + halfH / 2 + 0.55 : y + halfH + 4;
+
     if (c.key === "matricula") {
       // linha horizontal do meio (divide matricula/cargo-label)
       doc.line(xCursor, y + halfH, xCursor + c.w, y + halfH);
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
+      doc.setFontSize(compactoDenso ? fonteDensa : 8);
 
-      doc.text(String(item.profissional.matricula ?? ""), xCursor + c.w / 2, y + halfH - 1.5, {
+      doc.text(String(item.profissional.matricula ?? ""), xCursor + c.w / 2, baselineSuperior, {
         align: "center",
       });
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(6.5);
+      doc.setFontSize(compactoDenso ? Math.max(4, fonteDensa - 0.8) : 6.5);
 
-      doc.text("Cargo", xCursor + 1, y + halfH + 4);
+      doc.text("Cargo", xCursor + 1, baselineInferior);
     } else if (c.key === "nome") {
       doc.line(xCursor, y + halfH, xCursor + c.w, y + halfH);
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
+      doc.setFontSize(compactoDenso ? 5 : 7.5);
 
       const nome = item.profissional.nome ?? "";
       const nomeLinhas = doc.splitTextToSize(nome, c.w - 2) as string[];
       const nomeShow =
         nomeLinhas.length > 1 ? nomeLinhas[0].trimEnd() + "…" : (nomeLinhas[0] ?? "");
-      doc.text(nomeShow, xCursor + c.w / 2, y + halfH - 1.5, { align: "center" });
+      doc.text(nomeShow, xCursor + c.w / 2, baselineSuperior, { align: "center" });
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
+      doc.setFontSize(compactoDenso ? fonteDensa : 8);
       const cargo = item.profissional.cargo ?? "";
       const cargoLinhas = doc.splitTextToSize(cargo, c.w - 2) as string[];
       const cargoShow =
         cargoLinhas.length > 1 ? cargoLinhas[0].trimEnd() + "…" : (cargoLinhas[0] ?? "");
-      doc.text(cargoShow, xCursor + c.w / 2, y + halfH + 4, { align: "center" });
+      doc.text(cargoShow, xCursor + c.w / 2, baselineInferior, { align: "center" });
     } else {
       // valor numérico ou ocorrência, centralizado vertical e horizontalmente
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
+      doc.setFontSize(compactoDenso ? fonteDensa : 8);
 
       const val = values[c.key] ?? "";
       if (val) {
         const isLongText = isStatus && val === situacao;
         const fontSize = isLongText
           ? tamanhoFonteSituacao(doc, val, c.w - PADDING_CELULA * 2, h - PADDING_CELULA * 2)
-          : 8;
+          : compactoDenso ? fonteDensa : 8;
         const lineHeight = ptToMm(fontSize) * 1.1;
         const maxWidth = c.w - PADDING_CELULA * 2;
 
@@ -623,9 +641,9 @@ export async function gerarFolhaEfetivosOficial(input: FolhaOficialInput): Promi
   } catch { /* mantém padrão */ }
 
   const pageHeight = doc.internal.pageSize.getHeight();
-  // Faixa compacta: assinaturas em todas as páginas e validação só na última.
-  const rodapeReserva = 74;
-  const limiteBaixo = pageHeight - rodapeReserva;
+  // Faixa de assinaturas e validação mantida em todos os modos.
+  const hasSignatures = assinaturas.some(a => a.escopo !== "ausente" && (!!a.imageData || !!a.titular_nome));
+  const layout = frequencyPrintLayout(!!input.compacto, hasSignatures);
 
   const emissaoStr = new Date().toLocaleString("pt-BR");
 
@@ -670,8 +688,29 @@ export async function gerarFolhaEfetivosOficial(input: FolhaOficialInput): Promi
       firstPage = false;
       let y = primeiraPagina(unidade, grupo);
 
+      const autoFit = input.compacto ? frequencyPrintAutoFit(grupo.itens.length) : null;
+      const alturaPadrao = grupo.itens.reduce(
+        (total, item) => total + calcularAlturaLinha(doc, item, layout.efetivosRowMin),
+        0,
+      );
+      const limitePadrao = pageHeight - layout.efetivosBottom;
+      const cabeNoPadrao = y + alturaPadrao <= limitePadrao;
+      const alturaDensa = autoFit?.eligible
+        ? grupo.itens.reduce(
+            (total, item) => total + calcularAlturaLinha(doc, item, autoFit.efetivosRowMin, true, autoFit.efetivosFontSize),
+            0,
+          )
+        : Number.POSITIVE_INFINITY;
+      const reservaAssinaturaDensa = hasSignatures
+        ? (autoFit?.efetivosBottom ?? layout.efetivosBottom)
+        : layout.efetivosBottom;
+      const limiteDenso = pageHeight - reservaAssinaturaDensa;
+      const usarAjusteDenso = !!autoFit?.eligible && !cabeNoPadrao && y + alturaDensa <= limiteDenso;
+      const alturaMinimaLinha = usarAjusteDenso ? autoFit!.efetivosRowMin : layout.efetivosRowMin;
+      const limiteBaixo = usarAjusteDenso ? limiteDenso : limitePadrao;
+
       for (const item of grupo.itens) {
-        if (y + calcularAlturaLinha(doc, item) > limiteBaixo) {
+        if (y + calcularAlturaLinha(doc, item, alturaMinimaLinha, usarAjusteDenso, autoFit?.efetivosFontSize ?? 5) > limiteBaixo) {
           doc.addPage();
           y = desenhaTopo();
           y = drawHierBar(doc, y, COR_NIVEL_1, "1 - Raiz");
@@ -695,7 +734,7 @@ export async function gerarFolhaEfetivosOficial(input: FolhaOficialInput): Promi
           y += 5;
           y = drawTableHeader(doc, y);
         }
-        y = drawProfissionalRow(doc, y, item);
+        y = drawProfissionalRow(doc, y, item, alturaMinimaLinha, usarAjusteDenso, autoFit?.efetivosFontSize ?? 5);
       }
     }
   }

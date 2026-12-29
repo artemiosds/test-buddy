@@ -1,6 +1,6 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import {
@@ -11,6 +11,7 @@ import {
 import { STATUS_CONSOLIDACAO_LABEL, STATUS_CONSOLIDACAO_VARIANTE } from "@/lib/piso-consolidacao";
 import { gerarPlanilhaOficialPiso } from "@/lib/piso-planilha.functions";
 import { baixarPlanilhaPiso } from "@/lib/piso-planilha-cliente";
+import { nomeArquivoPisoFinal } from "@/lib/piso-nomes-arquivos";
 import { OfflineButton } from "@/components/shared/OfflineButton";
 import {
   listarModelosPlanilha,
@@ -33,7 +34,6 @@ import {
   Wrench,
   HeartPulse,
   BadgeCheck,
-  Sparkles,
   History,
   ShieldCheck,
   FileSpreadsheet,
@@ -90,6 +90,7 @@ import { downloadXlsx, type XlsxColumn } from "@/lib/xlsx-export";
 import { formatCPF, formatDateTime } from "@/lib/formatters";
 import { useUnidadesLookup, useCargosLookup, useVinculosLookup } from "@/hooks/use-lookups";
 import { useCurrentUser } from "@/hooks/use-permissions";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import {
   listPisoElegiveis,
   getPisoDashboardGestao,
@@ -98,8 +99,24 @@ import {
 } from "@/lib/piso-gestao.functions";
 import { listHistoricoImportacoes } from "@/lib/piso-enfermagem.functions";
 import { PisoDetalheSheet, fmtBRL, type LinhaPiso } from "@/components/piso/piso-detalhe-sheet";
+import { PisoConferenciaWizard } from "@/components/piso/piso-conferencia-wizard";
+import { ChevronDown } from "lucide-react";
 
-export const Route = createFileRoute("/_authenticated/piso-enfermagem/")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/piso-enfermagem/")({
+  // Filtros vindos do painel de prazos do mês (link filtrado por unidade).
+  validateSearch: (raw: Record<string, unknown>): {
+    competencia?: string | undefined;
+    unidade?: string | undefined;
+    status?: "todos" | "importado" | "pendente" | "divergente" | undefined;
+    aba?: string | undefined;
+  } => ({
+    competencia: typeof raw.competencia === "string" && raw.competencia ? raw.competencia : undefined,
+    unidade: typeof raw.unidade === "string" && raw.unidade ? raw.unidade : undefined,
+    status: ["todos", "importado", "pendente", "divergente"].includes(String(raw.status))
+      ? (String(raw.status) as "todos" | "importado" | "pendente" | "divergente")
+      : undefined,
+    aba: typeof raw.aba === "string" && raw.aba ? raw.aba : undefined,
+  }),
   component: () => (
     <PermissionGate
       permission="piso.visualizar"
@@ -163,18 +180,36 @@ function StatusPiso({ r }: { r: LinhaGrid }) {
 function PisoIndex() {
   const { data: userCtx } = useCurrentUser();
   const isMaster = !!userCtx?.is_master;
+  const searchInicial = Route.useSearch();
   // ----------------------------- estado de filtros -----------------------------
-  const [competencia, setCompetencia] = useState<string | null>(null);
-  const [unidadeId, setUnidadeId] = useState("");
+  const [aba, setAba] = useState(searchInicial.aba ?? "resumo");
+  // Caminho principal é o wizard de conferência; gestão/consulta fica
+  // recolhida, salvo quando o link (painel de prazos) pede aba/filtro.
+  const [gestaoAberta, setGestaoAberta] = useState(
+    !!(searchInicial.aba || searchInicial.unidade || searchInicial.status),
+  );
+  const [buscaPendencia, setBuscaPendencia] = useState("");
+  const [competencia, setCompetencia] = useState<string | null>(searchInicial.competencia ?? null);
+  const [unidadeId, setUnidadeId] = useState(searchInicial.unidade ?? "");
   const [cargoId, setCargoId] = useState("");
   const [categoria, setCategoria] = useState("");
   const [vinculoId, setVinculoId] = useState("");
   const [situacao, setSituacao] = useState("");
   const [nome, setNome] = useState("");
   const [cpf, setCpf] = useState("");
+  // A pesquisa remota aguarda o usuário terminar de digitar nome/CPF.
+  // Um único debounce mantém os dois filtros sincronizados e reduz chamadas por tecla.
+  const buscaPisoDebounced = useDebouncedValue(`${nome}\u001f${cpf}`, 300);
+  const separadorBuscaPiso = buscaPisoDebounced.indexOf("\u001f");
+  const nomeBuscaPiso = (separadorBuscaPiso >= 0
+    ? buscaPisoDebounced.slice(0, separadorBuscaPiso)
+    : buscaPisoDebounced).trim();
+  const cpfBuscaPiso = (separadorBuscaPiso >= 0
+    ? buscaPisoDebounced.slice(separadorBuscaPiso + 1)
+    : "").replace(/\D/g, "");
   const [statusImportacao, setStatusImportacao] = useState<
     "todos" | "importado" | "pendente" | "divergente"
-  >("todos");
+  >(searchInicial.status ?? "todos");
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -191,6 +226,9 @@ function PisoIndex() {
     queryFn: () => listCompetenciasConsolidadas(),
   });
   const competenciaAtiva = competencia ?? compQ.data?.competencias?.[0] ?? null;
+  const competenciasOpcoes = Array.from(
+    new Set([competenciaAtiva, ...(compQ.data?.competencias ?? [])].filter(Boolean) as string[]),
+  );
 
   const listaQ = useQuery({
     queryKey: [
@@ -202,9 +240,9 @@ function PisoIndex() {
       cargoId,
       vinculoId,
       situacao,
-      cpf,
+      cpfBuscaPiso,
       statusImportacao,
-      nome,
+      nomeBuscaPiso,
       page,
       pageSize,
     ],
@@ -213,37 +251,46 @@ function PisoIndex() {
         data: {
           competencia: competenciaAtiva,
           categoria: categoria || null,
-          unidade_id: (!isMaster && unidadeId) ? unidadeId : null,
+          unidade_id: unidadeId || null,
           cargo_id: cargoId || null,
           vinculo_id: vinculoId || null,
           situacao: situacao || null,
-          cpf: cpf || null,
+          cpf: cpfBuscaPiso || null,
           statusImportacao,
-          busca: nome || null,
+          busca: nomeBuscaPiso || null,
           page,
           pageSize,
         },
       }),
+    staleTime: 20_000,
   });
 
   const dashQ = useQuery({
     queryKey: ["piso", "dashboard-gestao", competenciaAtiva],
+    enabled: aba === "resumo",
     queryFn: () => getPisoDashboardGestao({ data: { competencia: competenciaAtiva } }),
+    staleTime: 30_000,
   });
 
   const pendQ = useQuery({
     queryKey: ["piso", "pendencias", competenciaAtiva],
+    enabled: aba === "pendencias",
     queryFn: () => listPisoPendencias({ data: { competencia: competenciaAtiva } }),
+    staleTime: 30_000,
   });
 
   const histQ = useQuery({
     queryKey: ["piso", "historico-importacoes"],
+    enabled: aba === "importacoes" || aba === "auditoria",
     queryFn: () => listHistoricoImportacoes({ data: { page: 1, pageSize: 50 } }),
+    staleTime: 30_000,
   });
 
   const consolQ = useQuery({
     queryKey: ["piso", "consolidacao-resumo"],
+    enabled: aba === "consolidacao" || aba === "auditoria",
     queryFn: () => getResumoConsolidacao({ data: {} }),
+    staleTime: 30_000,
   });
 
   // Modelos de planilha salvos: quando existe um modelo (ex.: "UBS"), o arquivo
@@ -494,9 +541,9 @@ function PisoIndex() {
       reprocessarCompetenciaConsolidada({ data: { competencia: comp } }),
     onSuccess: (r) => {
       toast.success(`Competência reprocessada: ${r.processados} registro(s).`);
-      consolQ.refetch();
+      if (aba === "consolidacao" || aba === "auditoria") consolQ.refetch();
       listaQ.refetch();
-      dashQ.refetch();
+      if (aba === "resumo") dashQ.refetch();
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -519,10 +566,12 @@ function PisoIndex() {
 
   function atualizarTudo() {
     listaQ.refetch();
-    dashQ.refetch();
-    pendQ.refetch();
     compQ.refetch();
-    histQ.refetch();
+    if (aba === "resumo") dashQ.refetch();
+    if (aba === "pendencias") pendQ.refetch();
+    if (aba === "importacoes" || aba === "auditoria") histQ.refetch();
+    if (aba === "consolidacao" || aba === "auditoria") consolQ.refetch();
+    modelosQ.refetch();
   }
 
   function limparFiltros() {
@@ -756,12 +805,70 @@ function PisoIndex() {
 
 
 
-  const semCadastro = !listaQ.isLoading && (resumo?.totalCadastro ?? 0) === 0;
+  useEffect(() => { setSelecionados([]); setDetalheOpen(false); }, [competenciaAtiva, unidadeId, cargoId, categoria, vinculoId, situacao, nome, cpf, statusImportacao]);
+  const pendenciasVisiveis = (pendQ.data?.rows ?? []).filter((row: Record<string, unknown>) => `${row.nome ?? ""} ${row.cpf ?? ""} ${row.tipo ?? ""} ${row.detalhe ?? ""}`.toLocaleLowerCase("pt-BR").includes(buscaPendencia.trim().toLocaleLowerCase("pt-BR")));
+  const semCadastro = !listaQ.isError && !listaQ.isLoading && (resumo?.totalCadastro ?? 0) === 0;
   const historico = (histQ.data?.rows ?? []) as Record<string, unknown>[];
 
   return (
     <div className="space-y-4 p-4 md:p-6">
-      {/* ----------------------------- 1. Cabeçalho ----------------------------- */}
+      {/* -------- 1. Fechamento mensal: wizard é o caminho principal -------- */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <HeartPulse className="h-5 w-5 text-primary" />
+            <p className="truncate text-base font-semibold tracking-tight">
+              Ferramentas de gestão e consulta
+            </p>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Fechamento do mês em 3 etapas: FOPAG → Prestadores → Piso, tudo dentro do sistema.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <CalendarRange className="h-4 w-4" />
+          <span>Competência:</span>
+          <Badge variant="outline" className="font-mono">
+            {competenciaAtiva ?? "não selecionada"}
+          </Badge>
+        </div>
+      </div>
+
+      <PermissionGate
+        permission="piso.importar"
+        fallback={
+          <div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+            Sem permissão para importar e conferir o Piso. A consulta do cadastro e dos
+            relatórios continua disponível em “Gestão e consulta”, abaixo.
+          </div>
+        }
+      >
+        <PisoConferenciaWizard competenciaInicial={searchInicial.competencia} />
+      </PermissionGate>
+
+      {/* -------- 2. Gestão e consulta: área secundária recolhível -------- */}
+      <section className="space-y-4">
+        <button
+          type="button"
+          aria-expanded={gestaoAberta}
+          onClick={() => setGestaoAberta((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 rounded-xl border bg-card p-4 text-left"
+        >
+          <span>
+            <span className="block text-sm font-semibold">Gestão e consulta</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">
+              Abas de consulta, importações paralelas, downloads de consulta, relatórios e o
+              Motor de Extração — fora do caminho do fechamento mensal.
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-5 w-5 shrink-0 text-muted-foreground transition-transform ${gestaoAberta ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+        {gestaoAberta && (
+          <>
+      {/* ----------------------------- Cabeçalho de gestão ----------------------------- */}
       <Card className="flex flex-wrap items-center justify-between gap-3 border-border p-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -791,7 +898,7 @@ function PisoIndex() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__none__">Sem competência</SelectItem>
-              {(compQ.data?.competencias ?? []).map((c) => (
+              {competenciasOpcoes.map((c) => (
                 <SelectItem key={c} value={c}>
                   {c}
                 </SelectItem>
@@ -819,29 +926,8 @@ function PisoIndex() {
               </Link>
             </Button>
           </PermissionGate>
-          <PermissionGate permission="piso.importar">
-            <Button asChild variant="outline" size="sm">
-              <Link to="/piso-enfermagem/conferencia">
-                <ShieldCheck className="mr-2 h-4 w-4" /> Conferir FOPAG + Prestadores + PISO
-              </Link>
-            </Button>
-          </PermissionGate>
 
 
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-              Keywords: FOPAG, PRESTADORES
-            </span>
-            <a
-              href="https://gemini.google.com/spark/chat/efafafc04fd74247"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-9 px-3"
-              aria-label="Abrir chat de IA em nova aba"
-            >
-              <Sparkles className="mr-2 h-4 w-4" /> Chat IA
-            </a>
-          </div>
 
 
           <Select value={modeloSel} onValueChange={setModeloSel}>
@@ -974,6 +1060,19 @@ function PisoIndex() {
         </div>
       </Card>
 
+      <QueryFeedback error={compQ.isError} onRetry={compQ.refetch} label="as competências do Piso" />
+      <QueryFeedback error={listaQ.isError} onRetry={listaQ.refetch} label="os profissionais do Piso" />
+      <QueryFeedback error={dashQ.isError} onRetry={dashQ.refetch} label="os indicadores do Piso" />
+      <div className="space-y-3 rounded-xl border bg-card p-4">
+        <p className="text-sm font-medium">Conferência do Piso · {competenciaAtiva ?? "cadastro atual"}</p>
+        <p className="text-xs text-muted-foreground">Consulte o cadastro, confira importações e divergências e então utilize os relatórios. Os atalhos de consulta não importam, recalculam ou aprovam valores.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => setAba("profissionais")}>Consultar profissionais</Button>
+          <Button size="sm" variant="outline" onClick={() => { setStatusImportacao("divergente"); setPage(1); setAba("profissionais"); }}>Conferir divergências</Button>
+          <Button size="sm" variant="outline" onClick={() => setAba("pendencias")}>Pendências de vínculo</Button>
+          <Button size="sm" variant="outline" onClick={() => setAba("historico")}>Histórico por competência</Button>
+        </div>
+      </div>
       {semCadastro ? (
         <EmptyState
           title="Nenhum profissional de enfermagem ativo no cadastro"
@@ -1082,7 +1181,7 @@ function PisoIndex() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">Sem competência</SelectItem>
-                  {(compQ.data?.competencias ?? []).map((c) => (
+                  {competenciasOpcoes.map((c) => (
                     <SelectItem key={c} value={c}>
                       {c}
                     </SelectItem>
@@ -1246,8 +1345,8 @@ function PisoIndex() {
           </FilterBar>
 
           {/* -------------------------------- 5. Abas -------------------------------- */}
-          <Tabs defaultValue="resumo">
-            <TabsList className="flex-wrap">
+          <Tabs value={aba} onValueChange={setAba}>
+            <TabsList className="h-auto w-full flex-wrap justify-start gap-1">
               <TabsTrigger value="resumo">Resumo</TabsTrigger>
               <TabsTrigger value="profissionais">Profissionais</TabsTrigger>
               <TabsTrigger value="consolidacao">Consolidação</TabsTrigger>
@@ -1267,6 +1366,7 @@ function PisoIndex() {
 
             {/* ------------------------ Consolidação ------------------------ */}
             <TabsContent value="consolidacao" className="space-y-3">
+              <QueryFeedback loading={consolQ.isLoading} error={consolQ.isError} onRetry={consolQ.refetch} label="a consolidação" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-sm text-muted-foreground">
                   Camada consolidada por CPF e competência (Cadastro + Folha + Piso).
@@ -1296,7 +1396,7 @@ function PisoIndex() {
                 </PermissionGate>
               </div>
 
-              {(consolQ.data?.competencias?.length ?? 0) === 0 ? (
+              {consolQ.isLoading || consolQ.isError ? null : (consolQ.data?.competencias?.length ?? 0) === 0 ? (
                 <EmptyState
                   title="Nenhuma competência consolidada"
                   description="Importe uma folha ou reprocesse uma competência para gerar a camada consolidada."
@@ -1497,6 +1597,7 @@ function PisoIndex() {
 
             {/* --------------------------- Importações --------------------------- */}
             <TabsContent value="importacoes">
+              <QueryFeedback error={histQ.isError} onRetry={histQ.refetch} label="as importações" />
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
                 <span className="mr-1 text-sm font-medium">Baixar arquivos da competência:</span>
                 <Button
@@ -1668,10 +1769,13 @@ function PisoIndex() {
 
             {/* --------------------------- Pendências --------------------------- */}
             <TabsContent value="pendencias">
-              {(pendQ.data?.rows.length ?? 0) === 0 ? (
+              <QueryFeedback loading={pendQ.isLoading} error={pendQ.isError} onRetry={pendQ.refetch} label="as pendências do Piso" />
+              <Input aria-label="Buscar pendência do Piso" placeholder="Nome, CPF, tipo ou detalhe…" className="my-3 max-w-md" value={buscaPendencia} onChange={event => setBuscaPendencia(event.target.value)} />
+              <p className="mb-2 text-xs text-muted-foreground">{pendenciasVisiveis.length} de {pendQ.data?.rows.length ?? 0} pendências carregadas</p>
+              {pendQ.isLoading || pendQ.isError ? null : pendenciasVisiveis.length === 0 ? (
                 <EmptyState
                   title="Nenhuma pendência"
-                  description="Todas as linhas importadas foram vinculadas com sucesso."
+                  description={buscaPendencia ? "Nenhum resultado para esta busca." : "Nenhuma pendência retornada na consulta desta competência."}
                 />
               ) : (
                 <div className="overflow-x-auto rounded-lg border">
@@ -1685,7 +1789,7 @@ function PisoIndex() {
                       </tr>
                     </thead>
                     <tbody>
-                      {(pendQ.data?.rows ?? []).map((p: Record<string, unknown>, i: number) => (
+                      {pendenciasVisiveis.map((p: Record<string, unknown>, i: number) => (
                         <tr key={i} className="border-t">
                           <td className="px-3 py-2">
                             <span className="inline-flex items-center gap-1">
@@ -1789,6 +1893,7 @@ function PisoIndex() {
 
             {/* ---------------------------- Auditoria ---------------------------- */}
             <TabsContent value="auditoria">
+              <QueryFeedback loading={consolQ.isLoading} error={consolQ.isError || histQ.isError} onRetry={() => Promise.all([consolQ.refetch(), histQ.refetch()])} label="a auditoria do Piso" />
               <Card className="mb-4 p-4">
                 <div className="mb-1 flex items-center gap-2 text-sm font-medium">
                   <FileBarChart className="h-4 w-4" /> Laudo de auditoria — Planilha oficial do
@@ -1828,7 +1933,7 @@ function PisoIndex() {
                           <Download className="mr-2 h-4 w-4" />
                           {baixandoPiso === c.competencia
                             ? "Gerando..."
-                            : `Baixar piso-enfermagem_${rotuloMesLocal(c.competencia)}`}
+                            : `Baixar ${nomeArquivoPisoFinal(c.competencia)}`}
                         </Button>
                       </div>
                     ))
@@ -1877,6 +1982,10 @@ function PisoIndex() {
           </Tabs>
         </>
       )}
+
+          </>
+        )}
+      </section>
 
       <PisoDetalheSheet linha={detalhe} open={detalheOpen} onOpenChange={setDetalheOpen} />
     </div>

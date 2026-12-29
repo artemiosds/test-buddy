@@ -61,7 +61,7 @@ export function LinhaAnexos({
 
   if (!alvo && podeCriar) {
     return (
-      <p className="flex items-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-600">
+      <p role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-muted/25 p-3 text-xs leading-relaxed text-muted-foreground">
         <Loader2 className="h-3.5 w-3.5 animate-spin" /> Preparando a linha para anexos…
       </p>
     );

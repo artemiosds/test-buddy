@@ -1,7 +1,8 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { z } from "zod";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useForm, type SubmitHandler, useWatch, useFormContext } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { supabase } from "@/integrations/supabase/client";
@@ -15,18 +16,22 @@ import {
 import { enviarArquivoUniversal } from "@/lib/storage-universal";
 import { reprocessarRegistroConsolidado } from "@/lib/piso-consolidacao.functions";
 import { OfflineButton } from "@/components/shared/OfflineButton";
+import { AvisosUteisPerfil } from "@/components/dashboard/AvisosUteisPerfil";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { ProfessionalFormTabsList } from "@/components/profissionais/ProfessionalFormTabsList";
 import { HistoricoFinanceiroCard } from "@/components/profissionais/historico-financeiro-card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { StatusBadge } from "@/components/shared";
+import { StatusBadge, EmptyState } from "@/components/shared";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { useConfirm } from "@/components/shared/ConfirmDialog";
 import { statusOptions } from "@/lib/status";
 import { formatCPF } from "@/lib/formatters";
+import { cpfVisivel, nivelPrivacidade } from "@/lib/lgpd";
 import {
   Dialog,
   DialogContent,
@@ -52,14 +57,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  CATEGORIAS_PISO,
-  CATEGORIA_LABEL,
   normalizarCategoriaPiso,
   type CategoriaPiso,
 } from "@/lib/piso-categorias";
 import { toast } from "sonner";
 import {
-  Search,
   Plus,
   Pencil,
   Trash2,
@@ -68,8 +70,6 @@ import {
   Building2,
   Briefcase,
   UserCheck,
-  LayoutGrid,
-  List as ListIcon,
   User as UserIcon,
   Camera,
   Loader2,
@@ -79,6 +79,7 @@ import {
 } from "lucide-react";
 
 import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
+import { RhWorkspaceLinks } from "@/components/gestao/rh-workspace-links";
 import { useUnitScope } from "@/hooks/use-unit-scope";
 
 import { ImportProfissionaisDialog } from "@/components/profissionais/import-dialog";
@@ -87,11 +88,8 @@ import { ImportSalariosPdfDialog } from "@/components/profissionais/import-salar
 import {
   PageHeader,
   KpiCard,
-  FilterBar,
-  MultiSelect,
   DataTable,
   type DataTableColumn,
-  UnidadeFilter,
 } from "@/components/shared";
 
 import { Pagination } from "@/components/shared/Pagination";
@@ -110,15 +108,28 @@ import {
   DISPONIVEL_STATUS,
   expressaoFiltroSituacao,
 } from "@/lib/situacao-funcional";
-import { CATEGORIAS, categoriaDoCargo } from "@/lib/cargo-categorias";
+import { categoriaDoCargo } from "@/lib/cargo-categorias";
 
 import { useProfessionalRealtime } from "@/lib/realtime/professional-realtime";
+import {
+  countProfessionalActiveFilters,
+  ProfessionalsAdvancedFilters,
+  ProfessionalsListToolbar,
+  ProfessionalsAdvancedFilterFields,
+  type ProfessionalSortKey,
+  type ProfessionalViewMode,
+} from "@/components/profissionais/ProfessionalListControls";
 
 import * as XLSX from "xlsx";
 import { format } from "date-fns";
 
+const profissionaisSearchSchema = z.object({
+  situacao: z.string().optional().catch(undefined),
+  integridade: z.string().optional().catch(undefined),
+});
+
 export const Route = createFileRoute("/_authenticated/profissionais")({
-  errorComponent: ErrorComponent,
+  validateSearch: profissionaisSearchSchema,
   component: ProfissionaisPage,
 });
 
@@ -239,12 +250,22 @@ function getVinculoLabel(
 
 function ProfissionaisPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
+  const searchParams = Route.useSearch();
+  const situacaoInicial: Record<string, string[]> = {
+    ativos: ["ativo", "ferias", "licenca_premio"],
+    disponivel: ["ativo"],
+    afastados: ["afastado", "atestado", "cedido", "disposicao", "vacancia", "afastamento_inss", "afastado_laudo", "falta_pad", "licenca", "licenca_maternidade", "licenca_saude", "licenca_luto", "licenca_sem_vencimento", "licenca_estudo"],
+    ferias: ["ferias"],
+    licenca_premio: ["licenca_premio"],
+    desligados: ["desligado", "inativo", "exoneracao_pedido"],
+  };
   useProfessionalRealtime();
   const { has: hasPermission } = usePermissions();
   const { data: me } = useCurrentUser();
   const askConfirm = useConfirm();
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search.trim(), 300);
   const [open, setOpen] = useState(false);
   const [openImportSalarios, setOpenImportSalarios] = useState(false);
 
@@ -268,31 +289,47 @@ function ProfissionaisPage() {
   }, [isGlobal, unidadePadraoId, fUnidade.length]);
 
   const [fVinculo, setFVinculo] = useState<string[]>([]);
-  const [fStatus, setFStatus] = useState<string[]>([]);
+  useEffect(() => {
+    if (searchParams.situacao) setFStatus(situacaoInicial[searchParams.situacao] ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams.situacao]);
+  const [fStatus, setFStatus] = useState<string[]>(() => situacaoInicial[searchParams.situacao ?? ""] ?? []);
   const [fCargo, setFCargo] = useState<string[]>([]);
   const [fFuncao, setFFuncao] = useState<string[]>([]);
   const [fSetor, setFSetor] = useState<string[]>([]);
   const [fNome, setFNome] = useState<string>("");
   const [fCpf, setFCpf] = useState<string>("");
   const [fMatricula, setFMatricula] = useState<string>("");
+  // Os filtros textuais da grade e dos KPIs são aplicados juntos após a pausa de digitação.
+  const filtrosIdentificacaoRaw = `${fNome}\u001f${fCpf}\u001f${fMatricula}`;
+  const filtrosIdentificacaoDebounced = useDebouncedValue(filtrosIdentificacaoRaw, 300);
+  const partesIdentificacao = filtrosIdentificacaoDebounced.split("\u001f");
+  const nomeFiltroProfissional = (partesIdentificacao[0] ?? "").trim();
+  const cpfFiltroProfissional = (partesIdentificacao[1] ?? "").replace(/\D/g, "");
+  const matriculaFiltroProfissional = (partesIdentificacao[2] ?? "").trim();
+  const filtrosIdentificacaoPendentes =
+    fNome.trim() !== nomeFiltroProfissional ||
+    fCpf.replace(/\D/g, "") !== cpfFiltroProfissional ||
+    fMatricula.trim() !== matriculaFiltroProfissional;
   const [fGestor, setFGestor] = useState<"todos" | "sim" | "nao">("todos");
   const [fCategorias, setFCategorias] = useState<CategoriaPiso[]>([]);
   // De-Para gerencial (mesmos agrupamentos da tela Geral Cargos) — slugs.
   const [fCatConsolidada, setFCatConsolidada] = useState<string[]>([]);
 
-  const filtrosAtivos =
-    (fNome.trim() ? 1 : 0) +
-    (fCpf.trim() ? 1 : 0) +
-    (fMatricula.trim() ? 1 : 0) +
-    fUnidade.length +
-    fVinculo.length +
-    fStatus.length +
-    fCargo.length +
-    fFuncao.length +
-    fSetor.length +
-    fCategorias.length +
-    fCatConsolidada.length +
-    (fGestor !== "todos" ? 1 : 0);
+  const filtrosAtivos = countProfessionalActiveFilters({
+    nome: fNome,
+    cpf: fCpf,
+    matricula: fMatricula,
+    unidades: fUnidade,
+    vinculos: fVinculo,
+    status: fStatus,
+    cargos: fCargo,
+    funcoes: fFuncao,
+    setores: fSetor,
+    categoriasPiso: fCategorias,
+    categoriasConsolidadas: fCatConsolidada,
+    gestor: fGestor,
+  });
 
   const limparFiltros = () => {
     setFNome("");
@@ -310,23 +347,9 @@ function ProfissionaisPage() {
   };
 
 
-  // Ordenação e visualização
-  type SortKey =
-    | "nome_asc"
-    | "nome_desc"
-    | "matricula_asc"
-    | "matricula_desc"
-    | "unidade_asc"
-    | "admissao_desc"
-    | "admissao_asc";
-  const [sortBy, setSortBy] = useState<SortKey>("nome_asc");
-  const [viewMode, setViewMode] = useState<"tabela" | "cards">("tabela");
-
-  // Debounce da busca global (300ms)
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(t);
-  }, [search]);
+  // Ordenação e visualização (os valores permanecem iguais aos usados na query server-side).
+  const [sortBy, setSortBy] = useState<ProfessionalSortKey>("nome_asc");
+  const [viewMode, setViewMode] = useState<ProfessionalViewMode>("tabela");
 
   // Paginação server-side
   const [page, setPage] = useState(1);
@@ -433,7 +456,8 @@ function ProfissionaisPage() {
     data: profissionaisPage,
     isLoading,
     isFetching,
-    error: profissionaisPageError,
+    isError: profissionaisPageIsError,
+    refetch: retryProfessionaisPage,
   } = useQuery({
     queryKey: [
       "profissionais",
@@ -444,9 +468,9 @@ function ProfissionaisPage() {
       ser(fCargo),
       ser(fFuncao),
       ser(fSetor),
-      fNome,
-      fCpf,
-      fMatricula,
+      nomeFiltroProfissional,
+      cpfFiltroProfissional,
+      matriculaFiltroProfissional,
       fGestor,
       ser(fCategorias),
       ser(fCatConsolidada),
@@ -463,6 +487,7 @@ function ProfissionaisPage() {
     ],
     placeholderData: keepPreviousData,
     enabled:
+      !filtrosIdentificacaoPendentes &&
       (fGestor === "todos" || !!gestorIds) &&
       (fCategorias.length === 0 || (!!cargosLookup && !!funcoesLookup)) &&
       (fCatConsolidada.length === 0 || (!!cargosLookup && !!funcoesLookup)),
@@ -510,9 +535,9 @@ function ProfissionaisPage() {
         const s = `%${debouncedSearch}%`;
         q = q.or(`nome_completo.ilike.${s},cpf.ilike.${s},matricula.ilike.${s}`);
       }
-      if (fNome.trim()) q = q.ilike("nome_completo", `%${fNome.trim()}%`);
-      if (fCpf.trim()) q = q.ilike("cpf", `%${fCpf.replace(/\D/g, "")}%`);
-      if (fMatricula.trim()) q = q.ilike("matricula", `%${fMatricula.trim()}%`);
+      if (nomeFiltroProfissional) q = q.ilike("nome_completo", `%${nomeFiltroProfissional}%`);
+      if (cpfFiltroProfissional) q = q.ilike("cpf", `%${cpfFiltroProfissional}%`);
+      if (matriculaFiltroProfissional) q = q.ilike("matricula", `%${matriculaFiltroProfissional}%`);
       if (fUnidade.length) q = q.in("unidade_id", fUnidade);
       if (fVinculo.length) q = q.in("vinculo_id", fVinculo);
       if (fStatus.length) {
@@ -551,6 +576,9 @@ function ProfissionaisPage() {
   const profissionais = profissionaisPage?.rows;
   const profissionaisTotal = profissionaisPage?.count ?? 0;
   const profissionaisExibidos = profissionais?.length ?? 0;
+  // Após falha de atualização, mantém dados anteriores visíveis quando existirem;
+  // sem dados anteriores, exibe somente o estado de erro (nunca um falso vazio).
+  const podeExibirResultados = !profissionaisPageIsError || profissionaisExibidos > 0;
 
   const { data: secretarias } = useQuery({
     queryKey: ["secretarias-select"],
@@ -959,6 +987,7 @@ function ProfissionaisPage() {
   const applyProfFilters = <
     T extends {
       in: (col: string, vals: readonly string[]) => T;
+      ilike: (col: string, pattern: string) => T;
       or: (expr: string) => T;
       not: (col: string, op: string, val: string) => T;
     },
@@ -966,10 +995,13 @@ function ProfissionaisPage() {
     q: T,
   ): T => {
     let out = q;
-    if (search.trim()) {
-      const s = `%${search.trim()}%`;
+    if (debouncedSearch) {
+      const s = `%${debouncedSearch}%`;
       out = out.or(`nome_completo.ilike.${s},cpf.ilike.${s},matricula.ilike.${s}`);
     }
+    if (nomeFiltroProfissional) out = out.ilike("nome_completo", `%${nomeFiltroProfissional}%`);
+    if (cpfFiltroProfissional) out = out.ilike("cpf", `%${cpfFiltroProfissional}%`);
+    if (matriculaFiltroProfissional) out = out.ilike("matricula", `%${matriculaFiltroProfissional}%`);
     if (fUnidade.length) out = out.in("unidade_id", fUnidade);
     if (fVinculo.length) out = out.in("vinculo_id", fVinculo);
     if (fCargo.length) out = out.in("cargo_id", fCargo);
@@ -986,7 +1018,7 @@ function ProfissionaisPage() {
 
     if (fGestor === "sim") {
       const ids = gestorIds ?? [];
-      if (ids.length > 0) out = out.in("id", ids);
+      out = ids.length > 0 ? out.in("id", ids) : out.or("id.is.null");
     } else if (fGestor === "nao") {
       const ids = gestorIds ?? [];
       if (ids.length > 0) out = out.not("id", "in", `(${ids.join(",")})`);
@@ -996,7 +1028,10 @@ function ProfissionaisPage() {
   };
 
   const kpiFiltersKey = [
-    search,
+    debouncedSearch,
+    nomeFiltroProfissional,
+    cpfFiltroProfissional,
+    matriculaFiltroProfissional,
     ser(fUnidade),
     ser(fVinculo),
     ser(fCargo),
@@ -1006,6 +1041,7 @@ function ProfissionaisPage() {
     ser(fCatConsolidada),
     ser(fStatus),
     fGestor,
+    fGestor !== "todos" ? (gestorIds?.length ?? 0) : 0,
   ];
 
   const kpiTotal = useQuery({
@@ -1027,8 +1063,8 @@ function ProfissionaisPage() {
   // Regra institucional (mesma da tela Geral Cargos): prioridade
   // situacao_funcional > status. ATIVOS = ativo + férias + licença prêmio;
   // DISPONÍVEL PARA ESCALA = somente ativo.
-  const filtroSituacao = (lista: readonly string[]) =>
-    expressaoFiltroSituacao(lista) ?? "id.is.null";
+  const filtroSituacao = (lista: readonly string[], expandir = true) =>
+    expressaoFiltroSituacao(lista, expandir) ?? "id.is.null";
 
 
   const kpiAtivos = useQuery({
@@ -1038,7 +1074,7 @@ function ProfissionaisPage() {
         .from("profissionais")
         .select("id", { count: "exact", head: true })
         .is("deleted_at", null)
-        .or(filtroSituacao(ATIVOS_STATUS));
+        .or(filtroSituacao(ATIVOS_STATUS, true));
       q = applyProfFilters(q);
       const { count, error } = await q;
       if (error) throw error;
@@ -1053,7 +1089,7 @@ function ProfissionaisPage() {
         .from("profissionais")
         .select("id", { count: "exact", head: true })
         .is("deleted_at", null)
-        .or(filtroSituacao(DISPONIVEL_STATUS));
+        .or(filtroSituacao(DISPONIVEL_STATUS, false));
       q = applyProfFilters(q);
       const { count, error } = await q;
       if (error) throw error;
@@ -1106,7 +1142,11 @@ function ProfissionaisPage() {
     {
       key: "cpf",
       header: "CPF",
-      cell: (p) => <span className="font-mono text-xs">{formatCPF(p.cpf)}</span>,
+      cell: (p) => (
+        <span className="font-mono text-xs">
+          {cpfVisivel(p.cpf, nivelPrivacidade({ isMaster: !!me?.is_master, has: hasPermission }))}
+        </span>
+      ),
     },
     { key: "matricula", header: "Matrícula", cell: (p) => p.matricula ?? "-" },
     { key: "cargo", header: "Cargo", cell: (p) => p.cargo?.nome ?? "-" },
@@ -1130,10 +1170,14 @@ function ProfissionaisPage() {
     {
       key: "acoes",
       header: "Ações",
-      headerClassName: "text-right",
-      className: "text-right",
+      headerClassName: "w-[132px] text-right",
+      className: "w-[132px] text-right",
       cell: (p) => (
-        <div className="inline-flex gap-1">
+        <div
+          role="group"
+          aria-label={`Ações para ${p.nome_completo}`}
+          className="inline-flex shrink-0 items-center justify-end gap-1 whitespace-nowrap"
+        >
           <Button
             size="icon"
             variant="ghost"
@@ -1188,28 +1232,45 @@ function ProfissionaisPage() {
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5 p-3 sm:p-5 lg:p-6">
+      <RhWorkspaceLinks />
+      <AvisosUteisPerfil />
 
       <PageHeader
+        eyebrow="Gestão de Pessoas · Cadastro e acompanhamento"
         title="Profissionais"
-        description="Cadastro dos profissionais da rede municipal de saúde."
+        description="Gerencie os cadastros, vínculos e situações funcionais dos profissionais da rede municipal de saúde."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="grid w-full min-w-0 grid-cols-1 gap-2 min-[460px]:grid-cols-2 sm:max-w-[24rem] lg:max-w-[34rem]">
             {canCreate && (
               <>
-                <ImportProfissionaisDialog />
+                <div className="min-w-0 [&>button]:w-full">
+                  <ImportProfissionaisDialog />
+                </div>
                 {hasPermission("profissional.dados_salariais") && (
-                  <>
-                    <Button variant="outline" onClick={() => setOpenImportSalarios(true)}>
-                      <FileText className="mr-2 h-4 w-4" />
+                  <div className="min-w-0">
+                    <Button
+                      className="w-full justify-center"
+                      variant="outline"
+                      onClick={() => setOpenImportSalarios(true)}
+                    >
+                      <FileText className="mr-2 h-4 w-4 shrink-0" />
                       Importar Salários PDF
                     </Button>
-                    <ImportSalariosPdfDialog open={openImportSalarios} onOpenChange={setOpenImportSalarios} />
-                  </>
+                    <ImportSalariosPdfDialog
+                      open={openImportSalarios}
+                      onOpenChange={setOpenImportSalarios}
+                    />
+                  </div>
                 )}
               </>
             )}
-            <Button variant="outline" onClick={() => handleExport("xlsx")} disabled={isExporting}>
+            <Button
+              className="w-full justify-center"
+              variant="outline"
+              onClick={() => handleExport("xlsx")}
+              disabled={isExporting}
+            >
               {isExporting ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : (
@@ -1217,12 +1278,17 @@ function ProfissionaisPage() {
               )}
               Exportar Excel
             </Button>
-            <Button variant="outline" onClick={() => handleExport("pdf")} disabled={isExporting}>
+            <Button
+              className="w-full justify-center"
+              variant="outline"
+              onClick={() => handleExport("pdf")}
+              disabled={isExporting}
+            >
               <FileText className="mr-2 h-4 w-4" />
               Exportar PDF
             </Button>
             {canCreate && (
-              <Button onClick={openNew} type="button">
+              <Button className="w-full justify-center" onClick={openNew} type="button">
                 <Plus className="mr-2 h-4 w-4" /> Novo profissional
               </Button>
             )}
@@ -1238,8 +1304,8 @@ function ProfissionaisPage() {
           if (!v) reset(EMPTY_VALUES);
         }}
       >
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
+        <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto rounded-2xl border-border/70 p-0 shadow-2xl">
+          <DialogHeader className="border-b border-border/70 bg-muted/20 px-6 py-5">
             <DialogTitle>
               {formMethods.getValues("id") ? `Editar: ${formMethods.watch("nome_completo") || "Profissional"}` : "Novo profissional"}
             </DialogTitle>
@@ -1250,7 +1316,7 @@ function ProfissionaisPage() {
                 console.log("Submit form values:", values);
                 upsert.mutate(values);
               })}
-              className="space-y-4"
+              className="space-y-4 px-6 pb-6 pt-4"
             >
               <ProfissionalFormBody
                 secretarias={secretarias}
@@ -1264,7 +1330,7 @@ function ProfissionaisPage() {
                 canSeeBanco={hasPermission("profissional.dados_bancarios")}
                 canSeeSalario={hasPermission("profissional.dados_salariais") || me?.is_master === true}
               />
-              <DialogFooter>
+              <DialogFooter className="sticky bottom-0 -mx-6 border-t border-border/70 bg-background/95 px-6 py-4 backdrop-blur">
                 <Button type="button" variant="outline" onClick={() => setOpen(false)}>
                   Cancelar
                 </Button>
@@ -1282,13 +1348,17 @@ function ProfissionaisPage() {
         </DialogContent>
       </Dialog>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <section
+        aria-label="Indicadores gerais de profissionais"
+        className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3 xl:grid-cols-5"
+      >
         <KpiCard
           label="Total (após filtros)"
           value={kpiTotal.data ?? 0}
           hint="Contagem real no servidor"
           loading={kpiTotal.isLoading}
           icon={<Users className="h-4 w-4" />}
+          onClick={() => setFStatus([])}
         />
         <KpiCard
           label="Ativos"
@@ -1296,6 +1366,7 @@ function ProfissionaisPage() {
           hint="ativo + férias + licença prêmio (ignora filtro de situação)"
           loading={kpiAtivos.isLoading}
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => setFStatus(situacaoInicial.ativos)}
         />
         <KpiCard
           label="Disponível para escala"
@@ -1303,6 +1374,7 @@ function ProfissionaisPage() {
           hint="Somente situação ativo"
           loading={kpiDisponivel.isLoading}
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => setFStatus(situacaoInicial.disponivel)}
         />
 
         <KpiCard
@@ -1318,216 +1390,118 @@ function ProfissionaisPage() {
           hint="Não muda com os filtros da página"
           loading={kpiUnidadesAtivas.isLoading}
           icon={<Building2 className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/unidades" })}
         />
-      </div>
+      </section>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            className="pl-9"
-            placeholder="Pesquisar por nome, CPF ou matrícula..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <Select value={sortBy} onValueChange={(v) => setSortBy(v as typeof sortBy)}>
-            <SelectTrigger className="w-[220px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="nome_asc">Nome (A-Z)</SelectItem>
-              <SelectItem value="nome_desc">Nome (Z-A)</SelectItem>
-              <SelectItem value="matricula_asc">Matrícula (crescente)</SelectItem>
-              <SelectItem value="matricula_desc">Matrícula (decrescente)</SelectItem>
-              <SelectItem value="unidade_asc">Unidade (A-Z)</SelectItem>
-              <SelectItem value="admissao_desc">Admissão (mais recente)</SelectItem>
-              <SelectItem value="admissao_asc">Admissão (mais antiga)</SelectItem>
-            </SelectContent>
-          </Select>
-          <div className="inline-flex rounded-md border p-0.5">
-            <Button
-              type="button"
-              size="sm"
-              variant={viewMode === "tabela" ? "secondary" : "ghost"}
-              onClick={() => setViewMode("tabela")}
-              title="Modo tabela"
-              aria-pressed={viewMode === "tabela"}
-            >
-              <ListIcon className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={viewMode === "cards" ? "secondary" : "ghost"}
-              onClick={() => setViewMode("cards")}
-              title="Modo cards"
-              aria-pressed={viewMode === "cards"}
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      <FilterBar
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={limparFiltros}
-            disabled={filtrosAtivos === 0}
-          >
-            Limpar filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}
-          </Button>
-        }
-      >
-        <FilterBar.Field label="Nome">
-          <Input value={fNome} onChange={(e) => setFNome(e.target.value)} placeholder="Contém..." />
-        </FilterBar.Field>
-        <FilterBar.Field label="CPF">
-          <Input
-            value={fCpf}
-            onChange={(e) => setFCpf(e.target.value)}
-            placeholder="Somente dígitos"
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Matrícula">
-          <Input
-            value={fMatricula}
-            onChange={(e) => setFMatricula(e.target.value)}
-            placeholder="Contém..."
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Unidade">
-          <UnidadeFilter
-            value={fUnidade[0] || "all"}
-            onChange={(v) => changeUnidadeFiltro(v === "all" ? [] : [v])}
-            placeholder="Todas"
-          />
-        </FilterBar.Field>
-
-        <FilterBar.Field label="Vínculo">
-          <MultiSelect
-            value={fVinculo}
-            onChange={setFVinculo}
-            placeholder="Todos"
-            searchPlaceholder="Buscar vínculo..."
-            options={(vinculosFiltro ?? []).map((v) => ({ value: v.id, label: v.nome }))}
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Status">
-          <MultiSelect
-            value={fStatus}
-            onChange={setFStatus}
-            placeholder="Todos"
-            searchPlaceholder="Buscar status..."
-            options={statusOptions("profissional").map((s) => ({
-              value: s.value,
-              label: s.label,
-            }))}
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Cargo">
-          <MultiSelect
-            value={fCargo}
-            onChange={setFCargo}
-            placeholder="Todos"
-            searchPlaceholder="Buscar cargo..."
-            options={(cargosFiltro ?? []).map((c) => ({ value: c.id, label: c.nome }))}
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Função">
-          <MultiSelect
-            value={fFuncao}
-            onChange={setFFuncao}
-            placeholder="Todas"
-            searchPlaceholder="Buscar função..."
-            options={(funcoesFiltro ?? []).map((f) => ({ value: f.id, label: f.nome }))}
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Categoria">
-          <MultiSelect
-            value={fCategorias}
-            onChange={(v) => setFCategorias(v as CategoriaPiso[])}
-            placeholder="Todas"
-            searchPlaceholder="Buscar categoria..."
-            options={CATEGORIAS_PISO.map((c) => ({ value: c, label: CATEGORIA_LABEL[c] }))}
-          />
-        </FilterBar.Field>
-        <FilterBar.Field label="Categoria Consolidada">
-          <MultiSelect
-            value={fCatConsolidada}
-            onChange={setFCatConsolidada}
-            placeholder="Todas"
-            searchPlaceholder="Buscar categoria consolidada..."
-            options={[...CATEGORIAS]
-              .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))
-              .map((c) => ({
-                value: c.slug,
-                label: c.grupo === "medico" ? `Médico — ${c.nome}` : c.nome,
-              }))}
-          />
-        </FilterBar.Field>
-
-        <FilterBar.Field label="Setor">
-          <MultiSelect
-            value={fSetor}
-            onChange={setFSetor}
-            placeholder={fUnidade.length === 0 ? "Todos" : "Todos da(s) unidade(s)"}
-            searchPlaceholder="Buscar setor..."
-            emptyText="Nenhum setor para a seleção"
-            options={setoresFiltro.map((s) => ({ value: s.id, label: s.nome }))}
-          />
-        </FilterBar.Field>
-
-        <FilterBar.Field label="Gestor">
-          <Select value={fGestor} onValueChange={(v) => setFGestor(v as typeof fGestor)}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="todos">Todos</SelectItem>
-              <SelectItem value="sim">Sim</SelectItem>
-              <SelectItem value="nao">Não</SelectItem>
-            </SelectContent>
-          </Select>
-        </FilterBar.Field>
-      </FilterBar>
-
-      <div className="text-sm text-muted-foreground">
-        Exibindo{" "}
-        <span className="font-medium text-foreground">
-          {profissionaisExibidos.toLocaleString("pt-BR")}
-        </span>{" "}
-        de{" "}
-        <span className="font-medium text-foreground">
-          {profissionaisTotal.toLocaleString("pt-BR")}
-        </span>{" "}
-        profissionais
-      </div>
-
-      {viewMode === "tabela" ? (
-        <DataTable<Profissional>
-          columns={columns}
-          rows={profissionais ?? []}
-          getRowKey={(p) => p.id}
-          loading={isLoading}
-          emptyTitle="Nenhum profissional encontrado"
-          emptyDescription="Ajuste os filtros ou cadastre um novo profissional."
-        />
-      ) : (
-        <ProfissionalCards rows={profissionais ?? []} loading={isLoading} />
-      )}
-      <Pagination
-        page={page}
-        pageSize={pageSize}
-        total={profissionaisTotal}
-        onPageChange={setPage}
-        onPageSizeChange={setPageSize}
-        disabled={isFetching}
+      <ProfessionalsListToolbar
+        search={search}
+        onSearchChange={setSearch}
+        sortBy={sortBy}
+        onSortChange={setSortBy}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        status={fStatus}
+        onStatusChange={setFStatus}
       />
+
+      <ProfessionalsAdvancedFilters filtersCount={filtrosAtivos} onClear={limparFiltros}>
+        <ProfessionalsAdvancedFilterFields
+          nome={fNome}
+          onNomeChange={setFNome}
+          cpf={fCpf}
+          onCpfChange={setFCpf}
+          matricula={fMatricula}
+          onMatriculaChange={setFMatricula}
+          unidades={fUnidade}
+          onUnidadeChange={changeUnidadeFiltro}
+          vinculos={fVinculo}
+          onVinculoChange={setFVinculo}
+          vinculosOptions={vinculosFiltro}
+          status={fStatus}
+          onStatusChange={setFStatus}
+          cargos={fCargo}
+          onCargoChange={setFCargo}
+          cargosOptions={cargosFiltro}
+          funcoes={fFuncao}
+          onFuncaoChange={setFFuncao}
+          funcoesOptions={funcoesFiltro}
+          categoriasPiso={fCategorias}
+          onCategoriasPisoChange={setFCategorias}
+          categoriasConsolidadas={fCatConsolidada}
+          onCategoriasConsolidadasChange={setFCatConsolidada}
+          setores={fSetor}
+          onSetorChange={setFSetor}
+          setoresOptions={setoresFiltro}
+          gestor={fGestor}
+          onGestorChange={setFGestor}
+        />
+      </ProfessionalsAdvancedFilters>
+
+      <QueryFeedback
+        error={profissionaisPageIsError}
+        onRetry={retryProfessionaisPage}
+        label="a lista de profissionais"
+      />
+
+      {podeExibirResultados ? (
+        <>
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy={isFetching || undefined}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-4 py-3 text-sm text-muted-foreground shadow-sm"
+          >
+            <span>
+              Exibindo{" "}
+              <span className="font-medium text-foreground">
+                {profissionaisExibidos.toLocaleString("pt-BR")}
+              </span>{" "}
+              de{" "}
+              <span className="font-medium text-foreground">
+                {profissionaisTotal.toLocaleString("pt-BR")}
+              </span>{" "}
+              profissionais
+            </span>
+            {isFetching && !isLoading ? (
+              <span className="text-xs text-primary">Atualizando resultados…</span>
+            ) : null}
+          </div>
+
+          <section
+            aria-label="Resultados da listagem de profissionais"
+            aria-busy={isFetching || undefined}
+            className="min-w-0 space-y-3"
+          >
+            {viewMode === "tabela" ? (
+              <DataTable<Profissional>
+                columns={columns}
+                rows={profissionais ?? []}
+                getRowKey={(p) => p.id}
+                loading={isLoading}
+                stickyHeader
+                stickyHeaderLabel="Tabela de profissionais"
+                emptyTitle="Nenhum profissional encontrado"
+                emptyDescription="Ajuste os filtros ou cadastre um novo profissional."
+              />
+            ) : (
+              <ProfissionalCards rows={profissionais ?? []} loading={isLoading} />
+            )}
+
+            <div className="rounded-2xl border border-border/70 bg-card px-3 py-2 shadow-sm sm:px-4">
+              <Pagination
+                page={page}
+                pageSize={pageSize}
+                total={profissionaisTotal}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                pageSizeOptions={[25, 50, 100]}
+                disabled={isFetching}
+              />
+            </div>
+          </section>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -1543,30 +1517,38 @@ function initials(nome: string) {
 function ProfissionalCards({ rows, loading }: { rows: Profissional[]; loading?: boolean }) {
   if (loading) {
     return (
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+        aria-busy="true"
+        aria-label="Carregando profissionais"
+      >
         {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="h-32 animate-pulse rounded-md border bg-muted/30" />
+          <div key={i} className="h-36 animate-pulse rounded-xl border border-border/70 bg-muted/30" />
         ))}
       </div>
     );
   }
   if (rows.length === 0) {
     return (
-      <div className="rounded-md border p-6 text-center text-sm text-muted-foreground">
-        Nenhum profissional encontrado.
-      </div>
+      <EmptyState
+        title="Nenhum profissional encontrado"
+        description="Ajuste os filtros ou cadastre um novo profissional."
+      />
     );
   }
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+    <div
+      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      aria-label="Profissionais em cartões"
+    >
       {rows.map((p) => (
         <Link
           key={p.id}
           to="/profissionais/$id"
           params={{ id: p.id }}
-          className="group flex items-start gap-3 rounded-md border p-3 transition-colors hover:bg-accent"
+          className="group flex items-start gap-3 rounded-xl border border-border/70 bg-card p-4 shadow-sm transition-all hover:border-primary/40 hover:bg-accent/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-sm font-semibold text-primary ring-1 ring-primary/10">
             {initials(p.nome_completo)}
           </div>
           <div className="min-w-0 flex-1">
@@ -1661,16 +1643,20 @@ function ProfissionalFormBody({
 
   return (
     <Tabs defaultValue="pessoais" className="w-full">
-      <TabsList className="grid w-full grid-cols-3">
-        <TabsTrigger value="pessoais">📑 Dados Pessoais &amp; Endereço</TabsTrigger>
-        <TabsTrigger value="vinculo">🏢 Vínculo &amp; Lotação</TabsTrigger>
-        <TabsTrigger value="profissional">🩺 Profissionais &amp; Conselhos</TabsTrigger>
-      </TabsList>
+      <ProfessionalFormTabsList />
 
       {/* ---------------- Tab 1: Dados Pessoais & Endereço ---------------- */}
-      <TabsContent value="pessoais" className="mt-4 space-y-6">
+      <TabsContent value="pessoais" className="mt-4 space-y-7 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-6">
+        <div className="flex items-start gap-3 border-b border-border/60 pb-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><UserIcon className="h-5 w-5" aria-hidden="true" /></div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">Etapa 01 de 03</p>
+            <h3 className="mt-1 text-base font-semibold tracking-tight">Identificação e contato</h3>
+            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Cadastre os dados pessoais, a identificação e o endereço do profissional.</p>
+          </div>
+        </div>
         {/* Avatar + upload */}
-        <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center sm:gap-5">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-border/60 bg-muted/20 p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5">
           <div className="relative">
             <Avatar className="h-24 w-24 border-2 border-primary/20 shadow-sm">
               {fotoPreview ? <AvatarImage src={fotoPreview} alt={displayName} /> : null}
@@ -1738,7 +1724,7 @@ function ProfissionalFormBody({
 
         {/* Dados básicos */}
         <div>
-          <h3 className="mb-2 text-sm font-semibold text-muted-foreground">Dados básicos</h3>
+          <h3 className="mb-3 border-b border-border/60 pb-2 text-sm font-semibold tracking-tight text-foreground">Dados básicos</h3>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="md:col-span-3">
               <FormField
@@ -1864,7 +1850,7 @@ function ProfissionalFormBody({
 
         {/* Endereço */}
         <div>
-          <h3 className="mb-2 text-sm font-semibold text-muted-foreground">Endereço residencial</h3>
+          <h3 className="mb-3 border-b border-border/60 pb-2 text-sm font-semibold tracking-tight text-foreground">Endereço residencial</h3>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
             <div className="md:col-span-1">
               <FormField
@@ -1972,8 +1958,16 @@ function ProfissionalFormBody({
       </TabsContent>
 
       {/* ---------------- Tab 2: Vínculo & Lotação ---------------- */}
-      <TabsContent value="vinculo" className="mt-4 space-y-6">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <TabsContent value="vinculo" className="mt-4 space-y-6 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-6">
+        <div className="flex items-start gap-3 border-b border-border/60 pb-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><Building2 className="h-5 w-5" aria-hidden="true" /></div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">Etapa 02 de 03</p>
+            <h3 className="mt-1 text-base font-semibold tracking-tight">Vínculo, lotação e situação funcional</h3>
+            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Organize a vinculação administrativa e funcional. Os dados complementares aparecem conforme o vínculo e as permissões existentes.</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-4 rounded-2xl border border-border/60 bg-muted/10 p-4 md:grid-cols-3 sm:p-5">
           <div>
             <FormField
               control={control}
@@ -2338,7 +2332,7 @@ function ProfissionalFormBody({
 
         {/* AGILIBlue (Efetivo) */}
         {isEfetivo ? (
-          <Card className="border-primary/30 bg-primary/5 p-4">
+          <Card className="overflow-hidden rounded-2xl border border-primary/25 bg-primary/5 p-4 shadow-sm sm:p-5">
             <div className="mb-3">
               <h3 className="text-sm font-semibold">
                 Configuração de vínculo (Efetivos — modelo AGILIBlue)
@@ -2450,8 +2444,8 @@ function ProfissionalFormBody({
 
         {/* Dados bancários (Contratados e Comissionados) */}
         {(isContratado || nat === "comissionado") && canSeeBanco ? (
-          <Card className="bg-muted/40 p-4">
-            <h3 className="mb-3 text-sm font-semibold text-muted-foreground">
+          <Card className="rounded-2xl border border-border/60 bg-muted/20 p-4 shadow-sm sm:p-5">
+            <h3 className="mb-3 text-sm font-semibold tracking-tight text-foreground">
               Dados bancários (folha de pagamento — Contratados/Comissionados)
             </h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -2524,8 +2518,8 @@ function ProfissionalFormBody({
 
         {/* Dados salariais */}
         {((isContratado || nat === "comissionado" || isEfetivo) && canSeeSalario) ? (
-          <Card className="bg-muted/40 p-4">
-            <h3 className="mb-3 text-sm font-semibold text-muted-foreground">
+          <Card className="rounded-2xl border border-border/60 bg-muted/20 p-4 shadow-sm sm:p-5">
+            <h3 className="mb-3 text-sm font-semibold tracking-tight text-foreground">
               Dados salariais
             </h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3 lg:grid-cols-4">
@@ -2696,8 +2690,16 @@ function ProfissionalFormBody({
       </TabsContent>
 
       {/* ---------------- Tab 3: Profissionais & Conselhos ---------------- */}
-      <TabsContent value="profissional" className="mt-4 space-y-4">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <TabsContent value="profissional" className="mt-4 space-y-6 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-6">
+        <div className="flex items-start gap-3 border-b border-border/60 pb-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><UserCheck className="h-5 w-5" aria-hidden="true" /></div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">Etapa 03 de 03</p>
+            <h3 className="mt-1 text-base font-semibold tracking-tight">Registro e habilitação profissional</h3>
+            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Informe os registros de conselho, a identificação profissional e observações complementares.</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-4 rounded-2xl border border-border/60 bg-muted/10 p-4 md:grid-cols-3 sm:p-5">
           <div>
             <FormField
               control={control}

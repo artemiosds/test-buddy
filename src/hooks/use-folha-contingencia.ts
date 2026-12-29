@@ -5,6 +5,9 @@ import { chaveContingencia, lerContingencia, registrarAlteracoes, retirarConfirm
 type Options<T extends LinhaLocal> = {
   contexto: ContextoContingencia;
   enabled: boolean;
+  /** Permite registrar cópia local de linhas já carregadas durante refetch. */
+  checkpointEnabled?: boolean;
+  /** Libera restauração e reconciliação somente quando a consulta terminou. */
   ready: boolean;
   linhas: Record<string, T>;
   editavel: (id: string) => boolean;
@@ -46,7 +49,7 @@ export function useFolhaContingencia<T extends LinhaLocal>(options: Options<T>) 
   // Checkpoint runs synchronously from the existing edit handlers, before save.
   const checkpoint = useCallback((antes: Record<string, T>, depois: Record<string, T>) => {
     const o = latest.current;
-    if (!o.chave || !o.enabled || !o.ready) return;
+    if (!o.chave || !o.enabled || !(o.checkpointEnabled ?? o.ready)) return;
     try {
       gravar(registrarAlteracoes(o.chave, antes, depois, lerContingencia(window.localStorage, o.chave)));
     } catch {

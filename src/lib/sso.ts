@@ -13,9 +13,9 @@ export interface UsuarioSSO {
  */
 export async function gerarTokenSSO(usuario: UsuarioSSO): Promise<string> {
   // 1. Tenta obter o segredo simétrico de várias fontes (Browser/Vite/Node/Deno) com fallback de contingência
+  // P0 28/12/2026: segredo SSO nunca com prefixo VITE_ (iria ao navegador).
   const jwtSecret =
-    (typeof process !== "undefined" && process.env?.SSO_JWT_SECRET) ||
-    (typeof process !== "undefined" && process.env?.VITE_SSO_JWT_SECRET);
+    typeof process !== "undefined" ? process.env?.SSO_JWT_SECRET : undefined;
 
   if (!jwtSecret) {
     throw new Error("Chave secreta SSO não configurada no servidor (SSO_JWT_SECRET ausente).");
@@ -47,5 +47,6 @@ export async function gerarTokenSSO(usuario: UsuarioSSO): Promise<string> {
  * Monta a URL de redirecionamento SSO incluindo o token e o slug do provedor ('hsm').
  */
 export function gerarUrlSSO(token: string): string {
-  return `https://plantao-inteligente.vercel.app/auth/sso?token=${token}&provider=hsm`;
+  // Token no fragmento: fora de query, log de servidor e Referer.
+  return `https://plantao-inteligente.vercel.app/auth/sso?provider=hsm#token=${encodeURIComponent(token)}`;
 }

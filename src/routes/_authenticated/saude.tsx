@@ -1,4 +1,4 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { KpiCard as SharedKpiCard } from "@/components/shared/KpiCard";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -40,7 +40,7 @@ import { computeSaudeAlerts, type SaudeAlert } from "@/lib/saude-alerts";
 import { useServerFn } from "@tanstack/react-start";
 import { getPerfMetrics } from "@/lib/perf-metrics.functions";
 
-export const Route = createFileRoute("/_authenticated/saude")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/saude")({ 
   component: SaudePage,
 });
 
@@ -92,21 +92,16 @@ function KpiCard({
   value: React.ReactNode;
   tone?: "default" | "warn" | "danger" | "ok";
 }) {
-  const toneCls =
-    tone === "danger"
-      ? "text-destructive"
-      : tone === "warn"
-        ? "text-amber-600 dark:text-amber-400"
-        : tone === "ok"
-          ? "text-emerald-600 dark:text-emerald-400"
-          : "text-foreground";
+  const valueTone = tone === "danger" ? "danger" : tone === "warn" ? "warning" : tone === "ok" ? "success" : "default";
+  const iconTone = tone === "danger" ? "danger" : tone === "warn" ? "warning" : tone === "ok" ? "success" : "primary";
   return (
-    <Card className="p-4">
-      <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground">
-        <Icon className="h-4 w-4" /> {label}
-      </div>
-      <div className={`mt-2 text-3xl font-semibold ${toneCls}`}>{value}</div>
-    </Card>
+    <SharedKpiCard
+      label={label}
+      value={value}
+      icon={<Icon className="h-4 w-4" />}
+      tone={valueTone}
+      iconTone={iconTone}
+    />
   );
 }
 

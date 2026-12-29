@@ -3,16 +3,33 @@ import { z } from "zod";
 import { waitUntil } from "@vercel/functions";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, EVENTOS, ensurePermission, emitEvento } from "./authz.server";
+import { versaoDesatualizada } from "./frequencia-concorrencia";
 import { orquestrarSincronizacao } from "./frequencia-sincronizacao.functions";
 import { garantirCompetenciaUnidade } from "./competencia-unidade.server";
 import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICACAO, MSG_PRAZO_ENCERRADO } from "./prazo-envio";
 import { assertAcessoGlobal } from "./acesso-global.server";
 import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "./edicao-folha-aprovada";
+import { fetchAllPages } from "./fetch-all-pages";
+
+// Sem range, o PostgREST corta no teto do servidor (padrão 1.000) sem avisar.
+// Toda consulta de folha/consolidado que pode passar do teto lê página a
+// página (ordenação estável é responsabilidade de cada consulta abaixo).
+async function buscarTodas<T>(
+  loadPage: (from: number, to: number) => PromiseLike<{ data: readonly T[] | null | undefined; error?: unknown }>,
+): Promise<T[]> {
+  try {
+    return await fetchAllPages<T>(async (from, to) => await loadPage(from, to));
+  } catch (e: any) {
+    throw new Error(e?.message ?? "Erro ao consultar os dados da folha.");
+  }
+}
+
 
 const VAL = z.union([z.number(), z.string()]).default(0);
 
 const LinhaSchema = z.object({
   profissional_id: z.string().uuid(),
+  updated_at: z.string().nullable().optional(),
   // A tela pode exibir "devolvida"/"em_analise"; o banco só aceita estes três.
   // Valores fora do conjunto são ignorados (mantém o status já gravado).
   status_linha: z.preprocess(
@@ -84,7 +101,7 @@ function normalizarSetorId(setor_id?: string | string[] | null): string | null {
 
 
 const STATUS_FOLHAS_PENDENTES_ENVIO = ["rascunho", "com_pendencias", "rejeitada", "devolvida"] as const;
-const STATUS_FOLHAS_CONCLUIDAS_ENVIO = ["enviada", "em_analise", "aprovada", "aprovadas", "arquivada"] as const;
+const STATUS_FOLHAS_CONCLUIDAS_ENVIO = ["enviada", "em_analise", "aprovada", "aprovado", "aprovadas", "arquivada"] as const;
 
 function folhaPodeSerEnviada(status: unknown): boolean {
   return (STATUS_FOLHAS_PENDENTES_ENVIO as readonly string[]).includes(String(status ?? "rascunho").toLowerCase());
@@ -158,7 +175,7 @@ async function sincronizarCabecalhoGeralSeSetoresConcluidos(
     folhas.filter((f: any) => f.setor_id).map((f: any) => [String(f.setor_id), String(f.status ?? "rascunho").toLowerCase()]),
   );
   const todosConcluidos = setores.every((s: any) =>
-    (STATUS_FOLHAS_CONCLUIDAS_ENVIO as readonly string[]).includes(statusPorSetor.get(String(s.id)) ?? ""),
+    (STATUS_FOLHAS_CONCLUIDAS_ENVIO as readonly string[]).includes(String(statusPorSetor.get(String(s.id)) ?? "").trim().toLowerCase()),
   );
   if (!todosConcluidos) return;
 
@@ -312,23 +329,30 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
 
     const folhaIds = await idsFolhasIrmasEfetivos(supabase, competencia_unidade_id);
     const folhaIdsParaBusca = folhaIds.length ? folhaIds : [frequencia_id];
-    const { data: linhasHistoricas, error: historicasErr } = await supabase
-      .from("frequencia_profissional")
-      .select("profissional_id")
-      .in("frequencia_id", folhaIdsParaBusca)
-      .is("deleted_at", null);
-    if (historicasErr) throw new Error(historicasErr.message);
+    const linhasHistoricas = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("frequencia_profissional")
+        .select("frequencia_id, profissional_id")
+        .in("frequencia_id", folhaIdsParaBusca)
+        .is("deleted_at", null)
+        .order("frequencia_id")
+        .order("profissional_id")
+        .range(from, to),
+    );
 
     const profissionaisComLinhaExistente = [
       ...new Set((linhasHistoricas ?? []).map((l: any) => l.profissional_id as string)),
     ];
     // Uma exclusão administrativa explícita vale somente para a competência da folha.
-    const { data: exclusoes, error: exclusoesErr } = await supabase
-      .from("frequencia_profissional").select("profissional_id")
-      .in("frequencia_id", folhaIdsParaBusca)
-      .not("deleted_at", "is", null)
-      .contains("detalhes", { exclusao_administrativa_competencia: true });
-    if (exclusoesErr) throw new Error(exclusoesErr.message);
+    const exclusoes = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("frequencia_profissional").select("id, profissional_id")
+        .in("frequencia_id", folhaIdsParaBusca)
+        .not("deleted_at", "is", null)
+        .contains("detalhes", { exclusao_administrativa_competencia: true })
+        .order("id")
+        .range(from, to),
+    );
     const excluidos = new Set((exclusoes ?? []).map(l => l.profissional_id));
 
     const { data: folhasComStatus, error: statusFolhasErr } = await supabase
@@ -355,7 +379,8 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
         .from("profissionais")
         .select(selectProfissionais)
         .is("deleted_at", null)
-        .order("nome_completo");
+        .order("nome_completo")
+        .order("id");
     const aplicarFiltroSetor = (q: any) => {
       if (data.setor_id) {
         if (Array.isArray(data.setor_id)) q.in("setor_id", data.setor_id);
@@ -364,12 +389,12 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
       return q;
     };
 
-    const { data: profissionaisAtuais, error: atuaisErr } = await aplicarFiltroSetor(
-      criarConsultaProfissionais(),
-    )
-      .eq("unidade_id", data.unidade_id)
-      .not("status", "in", "(inativo)");
-    if (atuaisErr) throw new Error(atuaisErr.message);
+    const profissionaisAtuais = await buscarTodas<any>((from, to) =>
+      aplicarFiltroSetor(criarConsultaProfissionais())
+        .eq("unidade_id", data.unidade_id)
+        .not("status", "in", "(inativo)")
+        .range(from, to),
+    );
 
     // Buscar IDs históricos em lotes para evitar URLs enormes quando uma folha
     // contém muitos profissionais. Depois, mesclar por ID sem duplicar pessoas.
@@ -412,14 +437,17 @@ export const listarFolhaEfetivos = createServerFn({ method: "POST" })
     if (profIds.length) {
       // A visão consolidada continua lendo todas as folhas irmãs; linhas históricas
       // também carregam o status da folha de origem para bloquear qualquer edição.
-      const { data: fs, error } = await supabase
-        .from("frequencia_profissional")
-        .select("*")
-        .in("frequencia_id", folhaIdsParaBusca)
-        .in("profissional_id", profIds)
-        .is("deleted_at", null)
-        .order("updated_at", { ascending: true });
-      if (error) throw new Error(error.message);
+      const fs = await buscarTodas<any>((from, to) =>
+        supabase
+          .from("frequencia_profissional")
+          .select("*")
+          .in("frequencia_id", folhaIdsParaBusca)
+          .in("profissional_id", profIds)
+          .is("deleted_at", null)
+          .order("updated_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
       linhas = (fs ?? []).map((l: any) => ({
         ...l,
         frequencia_status: statusFolhaPorId.get(l.frequencia_id) ?? null,
@@ -472,10 +500,11 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_VISUALIZAR);
     await assertAcessoGlobal(supabase, userId);
 
-    const { data: profs, error: pErr } = await supabase
-      .from("profissionais")
-      .select(
-        `
+    const profs = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("profissionais")
+        .select(
+          `
         id, matricula, nome_completo, nome_social, status,
         proj, h_p, c_h, jorn,
         cargo_id, funcao_id, setor_id, unidade_id,
@@ -485,11 +514,13 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
         unidades ( nome, sigla ),
         vinculos!inner ( id, natureza, nome )
       `,
-      )
-      .not("status", "in", "(inativo)")
-      .is("deleted_at", null)
-      .order("nome_completo");
-    if (pErr) throw new Error(pErr.message);
+        )
+        .not("status", "in", "(inativo)")
+        .is("deleted_at", null)
+        .order("nome_completo")
+        .order("id")
+        .range(from, to),
+    );
 
     const profsFinais = (profs ?? []).filter((p: any) => {
       const natureza = p.vinculos?.natureza?.toLowerCase() || "";
@@ -505,37 +536,47 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
     });
 
     // Folhas de efetivos da competência (todas as unidades/setores visíveis).
-    const { data: cus, error: cuErr } = await supabase
-      .from("competencia_unidades")
-      .select("id, unidade_id")
-      .eq("competencia_id", data.competencia_id)
-      .is("deleted_at", null);
-    if (cuErr) throw new Error(cuErr.message);
+    const cus = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("competencia_unidades")
+        .select("id, unidade_id")
+        .eq("competencia_id", data.competencia_id)
+        .is("deleted_at", null)
+        .order("id")
+        .range(from, to),
+    );
     const cuIds = (cus ?? []).map((c: any) => c.id as string);
 
     const unidadePorCu = new Map((cus ?? []).map((c: any) => [c.id, c.unidade_id]));
     const origemPorFolha = new Map<string, { unidade_id: string | null; setor_id: string | null }>();
     let folhaIds: string[] = [];
     if (cuIds.length) {
-      const { data: fr, error: frErr } = await supabase
-        .from("frequencias")
-        .select("id, competencia_unidade_id, setor_id")
-        .eq("tipo", "efetivos")
-        .in("competencia_unidade_id", cuIds)
-        .is("deleted_at", null);
-      if (frErr) throw new Error(frErr.message);
+      const fr = await buscarTodas<any>((from, to) =>
+        supabase
+          .from("frequencias")
+          .select("id, competencia_unidade_id, setor_id")
+          .eq("tipo", "efetivos")
+          .in("competencia_unidade_id", cuIds)
+          .is("deleted_at", null)
+          .order("id")
+          .range(from, to),
+      );
       folhaIds = (fr ?? []).map((f: any) => f.id as string);
       for (const f of fr ?? []) origemPorFolha.set(f.id, { unidade_id: unidadePorCu.get(f.competencia_unidade_id) ?? null, setor_id: f.setor_id ?? null });
     }
 
     const excluidos = new Set<string>();
     for (let i = 0; i < folhaIds.length; i += 40) {
-      const { data: exclusoes, error: exclusoesErr } = await supabase
-        .from("frequencia_profissional").select("profissional_id")
-        .in("frequencia_id", folhaIds.slice(i, i + 40))
-        .not("deleted_at", "is", null)
-        .contains("detalhes", { exclusao_administrativa_competencia: true });
-      if (exclusoesErr) throw new Error(exclusoesErr.message);
+      const loteFolhas = folhaIds.slice(i, i + 40);
+      const exclusoes = await buscarTodas<any>((from, to) =>
+        supabase
+          .from("frequencia_profissional").select("id, profissional_id")
+          .in("frequencia_id", loteFolhas)
+          .not("deleted_at", "is", null)
+          .contains("detalhes", { exclusao_administrativa_competencia: true })
+          .order("id")
+          .range(from, to),
+      );
       for (const l of exclusoes ?? []) excluidos.add(l.profissional_id);
     }
     const profIds = new Set(profsFinais.filter(p => !excluidos.has(p.id)).map((p: any) => p.id as string));
@@ -544,14 +585,17 @@ export const listarConsolidadoEfetivos = createServerFn({ method: "POST" })
       // Consulta em lotes: listas grandes de IDs estouram o tamanho da URL (400 Bad Request).
       const LOTE = 40;
       for (let i = 0; i < folhaIds.length; i += LOTE) {
-        const { data: fs, error } = await supabase
-          .from("frequencia_profissional")
-          .select("*")
-          .in("frequencia_id", folhaIds.slice(i, i + LOTE))
-          .is("deleted_at", null)
-          .order("updated_at", { ascending: true })
-          .limit(5000);
-        if (error) throw new Error(error.message);
+        const loteFolhas = folhaIds.slice(i, i + LOTE);
+        const fs = await buscarTodas<any>((from, to) =>
+          supabase
+            .from("frequencia_profissional")
+            .select("*")
+            .in("frequencia_id", loteFolhas)
+            .is("deleted_at", null)
+            .order("updated_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, to),
+        );
         for (const l of fs ?? []) if (profIds.has(l.profissional_id)) {
           const origem = origemPorFolha.get(l.frequencia_id);
           linhas.push({ ...l, export_unidade_id: origem?.unidade_id, export_setor_id: origem?.setor_id });
@@ -657,6 +701,16 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
     // Fonte única: atualiza a linha existente do profissional em qualquer
     // folha irmã (Geral ou Setor), sem criar duplicatas.
     const folhaIdsAlvo = await idsFolhasIrmasEfetivos(supabase, competencia_unidade_id);
+    if (profIds.length) {
+      const { data: exclusoesAdministrativas, error: exclusoesErr } = await supabase.from("frequencia_profissional")
+        .select("profissional_id").in("frequencia_id", folhaIdsAlvo.length ? folhaIdsAlvo : [frequencia_id])
+        .in("profissional_id", profIds).not("deleted_at", "is", null)
+        .contains("detalhes", { exclusao_administrativa_competencia: true });
+      if (exclusoesErr) throw new Error(exclusoesErr.message);
+      if ((exclusoesAdministrativas ?? []).length) {
+        throw new Error("Há profissional retirado administrativamente desta competência. Restaure o lançamento pela ferramenta Master antes de tentar salvá-lo.");
+      }
+    }
     const { data: existentes, error: exErr } = await supabase
       .from("frequencia_profissional")
       .select("id, frequencia_id, profissional_id, status_linha, updated_at, created_by, aprovada_em, aprovada_por")
@@ -725,16 +779,12 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
 
 
       // Concorrência Otimista: Verifica se a linha foi alterada por outro usuário
-      if (ex?.updated_at && (l as any).updated_at) {
-        const bancoTime = new Date(ex.updated_at).getTime();
-        const clientTime = new Date((l as any).updated_at).getTime();
-        if (bancoTime > clientTime) {
-          throw new Error(`Conflito de edição: o profissional ${l.profissional_id} foi atualizado por outro usuário. Recarregue a página.`);
-        }
+      if (ex && (!ex.updated_at || versaoDesatualizada(ex.updated_at, l.updated_at))) {
+        throw new Error(`Conflito de edição: o lançamento de ${l.profissional_id} mudou em outra sessão ou chegou sem versão. Recarregue a folha antes de salvar novamente.`);
       }
 
       // Validação de segurança: limite de dias no mês
-      const diasNoMes = new Date(Number(comp.ano), Number(comp.mes), 0).getDate();
+      const limiteDias = Math.max(30, new Date(Number(comp.ano), Number(comp.mes), 0).getDate());
       
       const toN = (v: any) => {
         if (typeof v === 'number') return v;
@@ -748,8 +798,8 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       const totalDias = toN(l.dias_trabalhados) + toN(l.faltas_injustificadas) + 
                         toN(l.atestado) + toN(l.ferias) + toN(l.licenca_premio);
       
-      if (totalDias > diasNoMes) {
-        throw new Error(`O total de dias (${totalDias}) excede os ${diasNoMes} dias do mês para o profissional.`);
+      if (totalDias > limiteDias) {
+        throw new Error(`O total de dias (${totalDias}) excede o limite de ${limiteDias} dias da competência para o profissional.`);
       }
 
       const payload: Record<string, unknown> = {
@@ -794,14 +844,19 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       if (folhaAtualErr) throw new Error(folhaAtualErr.message);
       if (!emRetificacao(folhaAtual?.status)) throw new Error(MSG_PRAZO_ENCERRADO);
     }
+    let versoesSalvas: Array<{ profissional_id: string; updated_at: string }> = [];
     if (allRows.length) {
-      const { error } = await supabase
+      const { data: gravadas, error } = await supabase
         .from("frequencia_profissional")
-        .upsert(allRows, { onConflict: "frequencia_id, profissional_id" });
-      
+        .upsert(allRows, { onConflict: "frequencia_id, profissional_id" })
+        .select("profissional_id, updated_at");
       if (error) {
         console.error("[salvarFolhaEfetivos] Erro ao salvar frequencia_profissional:", error);
         throw new Error(`Erro ao salvar no banco: ${error.message} (Código: ${error.code})`);
+      }
+      versoesSalvas = (gravadas ?? []).filter((row): row is { profissional_id: string; updated_at: string } => !!row.updated_at);
+      if (versoesSalvas.length !== allRows.length) {
+        throw new Error("O servidor salvou a folha, mas não devolveu a versão de todos os lançamentos. Atualize a folha antes de continuar.");
       }
     }
     // O upsert principal já confirmou a gravação. Na Vercel, waitUntil mantém
@@ -824,7 +879,7 @@ export const salvarFolhaEfetivos = createServerFn({ method: "POST" })
       await tarefaSincronizacao;
     }
 
-    return { ok: true, processadas: allRows.length };
+    return { ok: true, processadas: allRows.length, versoes: versoesSalvas };
   });
 
 export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
@@ -905,7 +960,7 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
         .in("frequencia_id", folhaIdsAlvo)
         .is("deleted_at", null);
       
-      const diasNoMes = new Date(Number(comp.ano), Number(comp.mes), 0).getDate();
+      const limiteDias = Math.max(30, new Date(Number(comp.ano), Number(comp.mes), 0).getDate());
       const toN = (v: any) => {
         if (typeof v === 'number') return v;
         const s = String(v || '').trim();
@@ -918,8 +973,8 @@ export const enviarFolhaEfetivos = createServerFn({ method: "POST" })
       for (const l of (linhas ?? [])) {
         const total = toN(l.dias_trabalhados) + toN(l.faltas_injustificadas) + 
                      toN(l.atestado) + toN(l.ferias) + toN(l.licenca_premio);
-        if (total > diasNoMes) {
-          throw new Error(`Existem profissionais com mais de ${diasNoMes} dias lançados. Corrija antes de enviar.`);
+        if (total > limiteDias) {
+          throw new Error(`Existem profissionais com mais de ${limiteDias} dias lançados. Corrija antes de enviar.`);
         }
       }
     }

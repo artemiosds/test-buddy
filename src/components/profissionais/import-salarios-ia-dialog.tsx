@@ -34,7 +34,7 @@ export function ImportSalariosPdfDialog({ open, onOpenChange }: { open: boolean,
   const [file, setFile] = useState<File | null>(null);
   const [previewData, setPreviewData] = useState<PreviewItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [summary, setSummary] = useState({ total: 0, atualizados: 0, modelo: "" });
+  const [summary, setSummary] = useState({ total: 0, conferidos: 0, atualizados: 0, falhas: 0, modelo: "" });
   
   // Configuração da IA
   const [modoIA, setModoIA] = useState<"automatico" | "manual">("automatico");
@@ -160,11 +160,24 @@ export function ImportSalariosPdfDialog({ open, onOpenChange }: { open: boolean,
     setLoading(true);
     try {
       const res = await salvarImport({ data: paraSalvar });
-      setSummary(prev => ({ ...prev, total: previewData.length, atualizados: res.sucesso }));
+      const falhas = res.falhas?.length ?? 0;
+      setSummary(prev => ({
+        ...prev,
+        total: previewData.length,
+        conferidos: res.total,
+        atualizados: res.sucesso,
+        falhas,
+      }));
       setStep("summary");
-      toast.success("Importação concluída com sucesso!");
+      if (falhas > 0) {
+        toast.error(
+          `Importação parcial: ${res.sucesso} de ${res.total} gravados; ${falhas} não foram gravados.`,
+        );
+      } else {
+        toast.success("Importação concluída com sucesso!");
+      }
     } catch (err: any) {
-      toast.error("Erro ao salvar dados.");
+      toast.error(err.message || "Erro ao salvar dados.");
     } finally {
       setLoading(false);
     }
@@ -383,13 +396,26 @@ export function ImportSalariosPdfDialog({ open, onOpenChange }: { open: boolean,
 
         {step === "summary" && (
           <div className="py-8 text-center space-y-6">
-            <div className="bg-green-100 h-16 w-16 rounded-full flex items-center justify-center mx-auto">
-              <CheckCircle2 className="h-10 w-10 text-green-600" />
+            <div className={`${summary.falhas > 0 ? "bg-amber-100" : "bg-green-100"} h-16 w-16 rounded-full flex items-center justify-center mx-auto`}>
+              {summary.falhas > 0 ? (
+                <AlertCircle className="h-10 w-10 text-amber-600" />
+              ) : (
+                <CheckCircle2 className="h-10 w-10 text-green-600" />
+              )}
             </div>
             <div>
-              <h3 className="text-lg font-semibold">Importação Concluída</h3>
+              <h3 className="text-lg font-semibold">
+                {summary.falhas > 0 ? "Importação Parcial" : "Importação Concluída"}
+              </h3>
               <div className="text-sm text-muted-foreground space-y-2 mt-2">
-                <p>Foram atualizados {summary.atualizados} profissionais de um total de {summary.total} extraídos.</p>
+                <p>
+                  Conferidos para salvar: {summary.conferidos}. Gravados no sistema:{" "}
+                  {summary.atualizados}.
+                  {summary.falhas > 0
+                    ? ` Não gravados: ${summary.falhas} (fora do seu escopo ou registro inexistente).`
+                    : ""}{" "}
+                  Total extraído do PDF: {summary.total}.
+                </p>
                 <div className="p-2 bg-muted rounded-md text-[10px] font-mono">
                   IA: {summary.modelo}
                 </div>

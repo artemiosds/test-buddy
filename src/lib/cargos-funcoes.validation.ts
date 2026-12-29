@@ -30,6 +30,15 @@ export const cargoFormSchema = z.object({
   nivel: z.enum(['fundamental', 'medio', 'tecnico', 'superior', 'pos_graduacao']).nullable(),
   area_profissional: z.enum(['Saúde', 'Administrativa', 'Logística', 'Operacional', 'Educação', 'Outros']).nullable(),
   exige_conselho: z.boolean().default(false),
+  // Carga padrão do cargo (dono na tela de Cargos). Opcional: vazio = sem
+  // padrão definido; não altera a carga já cadastrada nos profissionais.
+  carga_horaria_semanal: z.coerce.number()
+    .int('Carga horária deve ser um número inteiro de horas')
+    .min(1, 'Carga horária mínima de 1h/semana')
+    .max(60, 'Carga horária máxima de 60h/semana')
+    .nullable()
+    .optional()
+    .transform(val => val || null),
 });
 
 export const funcaoFormSchema = z.object({

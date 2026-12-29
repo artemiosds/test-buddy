@@ -1,43 +1,8 @@
 name: Validar segurança operacional e dashboard
 
+# A execução automática foi suspensa por decisão do proprietário do projeto.
+# As verificações passam a ser realizadas fora do GitHub Actions.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/lib/central-comando-resumo*"
-      - "src/components/dashboard/**"
-      - "src/hooks/use-aniversariantes.ts"
-      - "src/lib/aniversariantes*"
-      - "src/lib/lotacao-formatador*"
-      - "src/lib/pdf-folha-*"
-      - "src/lib/excel-folha-*"
-      - "src/components/frequencias/frequencias-*-page.tsx"
-      - "src/lib/alertas-institucionais.server.ts"
-      - "src/lib/notificar-competencia.server.ts"
-      - "src/lib/frequencia-status-sincronizacao*"
-      - "src/lib/edicao-folha-aprovada*"
-      - "src/lib/cobranca-folhas*"
-      - "src/lib/cobranca-correcao*"
-      - "src/lib/prazo-envio*"
-      - "src/routes/api/public/hooks/deadline-check.ts"
-      - "src/lib/auditoria-inteligente-folhas*"
-      - "src/components/frequencias/enviar-folha-dialog.tsx"
-      - "src/components/aprovacoes/AuditoriaAprovacoesResumo.tsx"
-      - "src/routes/_authenticated/aprovacoes.tsx"
-      - "src/hooks/use-autosave-folha*"
-      - "src/lib/frequencia-sincronizacao.functions.ts"
-      - "src/lib/frequencia-escopo-sincronizacao*"
-      - "src/lib/frequencias-contratados.functions.ts"
-      - "src/lib/frequencias-efetivos.functions.ts"
-      - "src/lib/frequencias.functions.ts"
-      - "src/lib/competencias.functions.ts"
-      - "src/lib/frequencias-retencao.ts"
-      - "docs/plano-confiabilidade-frequencias.md"
-      - "src/components/piso/piso-conferencia-wizard.tsx"
-      - "src/lib/piso-conferencia-diagnostico*"
-      - "src/lib/piso-fopag-parser*"
-      - "src/lib/piso-conferencia-ministerio*"
-      - ".github/workflows/operational-safety-ci.yml"
   workflow_dispatch:
 
 permissions:
@@ -64,13 +29,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      # Validação transitória: package-lock.json atualmente não acompanha package.json.
-      # Não gerar nem publicar lockfile nesta execução. Corrigir lock em etapa específica.
-      - name: Instalar dependências sem modificar lockfile
-        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+      - name: Instalar dependências pelo lockfile
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
       - name: Regressões críticas
         run: >-
           npx vitest run
+          src/components/shared/KpiCard.test.tsx
           src/lib/central-comando-resumo.test.ts
           src/lib/frequencia-status-sincronizacao.test.ts
           src/lib/edicao-folha-aprovada.test.ts

@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -17,9 +16,60 @@ import { SmtpConfigSection } from "@/components/configuracoes/smtp-config-sectio
 import { R2DiagnosticoSection } from "@/components/configuracoes/r2-diagnostico-section";
 import { FolhaFinanceiraSection } from "@/components/configuracoes/folha-financeira-section";
 import { DEFAULT_FINANCEIRO, parseFinanceiro, validarFinanceiro, type ParametrosFinanceiros } from "@/lib/folha-financeira";
+import { maskCpf, formatCpf } from "@/lib/lgpd";
+
+/** CPF: só dígitos, com dígitos verificadores. Vazio é permitido (campo opcional). */
+function cpfValido(valor: string): boolean {
+  const d = valor.replace(/\D/g, "");
+  if (!d) return true;
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  for (const tamanho of [9, 10]) {
+    let soma = 0;
+    for (let i = 0; i < tamanho; i++) soma += Number(d[i]) * (tamanho + 1 - i);
+    const digito = ((soma * 10) % 11) % 10;
+    if (digito !== Number(d[tamanho])) return false;
+  }
+  return true;
+}
+
+/** URL assinada/pública antiga do bucket -> caminho permanente no storage.
+ *  URL externa (fora do bucket) é mantida como está. */
+function caminhoStorage(valor: string): string {
+  const m = valor.match(/\/storage\/v1\/object\/(?:sign|public)\/assinaturas\/([^?]+)/);
+  return m ? decodeURIComponent(m[1]) : valor;
+}
+
+function hojeLocal(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** CPF mascarado fora de foco (***.567.890-**); completo só enquanto edita. */
+function CpfField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const [focado, setFocado] = useState(false);
+  const digitos = value.replace(/\D/g, "");
+  return (
+    <div>
+      <Label>{label}</Label>
+      <Input
+        inputMode="numeric"
+        autoComplete="off"
+        placeholder="000.000.000-00"
+        value={focado ? formatCpf(digitos) === "—" ? "" : formatCpf(digitos) : digitos ? maskCpf(digitos) : ""}
+        onFocus={() => setFocado(true)}
+        onBlur={() => setFocado(false)}
+        onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 11))}
+      />
+      {digitos && !cpfValido(digitos) && (
+        <p className="mt-1 text-xs text-destructive">CPF inválido — confira os dígitos.</p>
+      )}
+    </div>
+  );
+}
 
 
-export const Route = createFileRoute("/_authenticated/configuracao/")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/configuracao/")({ 
   head: () => ({ meta: [
     { title: "Configuração Municipal | HSM Gestão" },
     { name: "description", content: "Configurações institucionais, gestão, prazos, documentos e serviços da Secretaria Municipal de Saúde." },
@@ -71,6 +121,10 @@ type FormState = {
   limite_plantoes: string;
   mensagem_topo: string;
   permitir_envio_fora_prazo: boolean;
+  permitir_envio_fora_prazo_ate: string;
+  permitir_envio_fora_prazo_motivo: string;
+  permitir_envio_fora_prazo_por: string;
+  permitir_envio_fora_prazo_em: string;
   pdf_config: PdfConfig;
   financeiro: ParametrosFinanceiros;
 };
@@ -105,6 +159,10 @@ const EMPTY: FormState = {
   limite_plantoes: "",
   mensagem_topo: "",
   permitir_envio_fora_prazo: false,
+  permitir_envio_fora_prazo_ate: "",
+  permitir_envio_fora_prazo_motivo: "",
+  permitir_envio_fora_prazo_por: "",
+  permitir_envio_fora_prazo_em: "",
   pdf_config: DEFAULT_PDF_CONFIG,
   financeiro: DEFAULT_FINANCEIRO,
 };
@@ -112,8 +170,9 @@ const EMPTY: FormState = {
 function ConfiguracaoPage() {
   const qc = useQueryClient();
   const { has, isLoading: permLoading } = usePermissions();
-  const { data: userCtx } = useCurrentUser();
+  const { data: userCtx, isLoading: userLoading } = useCurrentUser();
   const canManage = !!userCtx?.is_master || has("configuracao.editar");
+  const podeAuditarFinanceiro = !!userCtx?.is_master || has("auditoria.visualizar");
 
   const [form, setForm] = useState<FormState>(EMPTY);
   const [uploadingBrasao, setUploadingBrasao] = useState(false);
@@ -121,9 +180,16 @@ function ConfiguracaoPage() {
   // Folha financeira: base salva (para detectar alterações) e níveis de cargo pendentes.
   const [financeiroOriginal, setFinanceiroOriginal] = useState<string>(JSON.stringify(DEFAULT_FINANCEIRO));
   const [niveisPendentes, setNiveisPendentes] = useState<Record<string, string | null>>({});
+  const [brasaoPreview, setBrasaoPreview] = useState("");
+  const [logotipoPreview, setLogotipoPreview] = useState("");
+  // Exceção de prazo como estava salva (para exigir vigência/motivo só ao ligar/alterar).
+  const [excecaoOriginal, setExcecaoOriginal] = useState("");
 
   const { data: config, isLoading } = useQuery({
     queryKey: ["municipio-config"],
+    // Consulta só depois da trava: quem não gerencia não baixa a configuração
+    // (que contém CPFs) nem para descartar na tela.
+    enabled: canManage,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("municipio_config")
@@ -166,12 +232,36 @@ function ConfiguracaoPage() {
       limite_plantoes: asStr(params.limite_plantoes),
       mensagem_topo: typeof params.mensagem_topo === "string" ? params.mensagem_topo : "",
       permitir_envio_fora_prazo: params.permitir_envio_fora_prazo === true,
+      permitir_envio_fora_prazo_ate: asStr(params.permitir_envio_fora_prazo_ate),
+      permitir_envio_fora_prazo_motivo: asStr(params.permitir_envio_fora_prazo_motivo),
+      permitir_envio_fora_prazo_por: asStr(params.permitir_envio_fora_prazo_por),
+      permitir_envio_fora_prazo_em: asStr(params.permitir_envio_fora_prazo_em),
       pdf_config: (params.pdf_config as PdfConfig) || DEFAULT_PDF_CONFIG,
       financeiro: parseFinanceiro(params.financeiro),
     });
     setFinanceiroOriginal(JSON.stringify(parseFinanceiro(params.financeiro)));
     setNiveisPendentes({});
+    setExcecaoOriginal(JSON.stringify({
+      ligado: params.permitir_envio_fora_prazo === true,
+      ate: asStr(params.permitir_envio_fora_prazo_ate),
+      motivo: asStr(params.permitir_envio_fora_prazo_motivo),
+    }));
   }, [config]);
+
+  // Prévia do brasão/logotipo: o dado gravado é o caminho no storage;
+  // a URL assinada (curta) é gerada só para exibir, nunca gravada.
+  useEffect(() => {
+    let vivo = true;
+    const resolver = async (valor: string, set: (v: string) => void) => {
+      if (!valor) return set("");
+      if (/^https?:\/\//.test(valor)) return set(valor);
+      const { data } = await supabase.storage.from("assinaturas").createSignedUrl(valor, 3600);
+      if (vivo) set(data?.signedUrl ?? "");
+    };
+    void resolver(form.brasao_url, setBrasaoPreview);
+    void resolver(form.logotipo_url, setLogotipoPreview);
+    return () => { vivo = false; };
+  }, [form.brasao_url, form.logotipo_url]);
 
   const financeiroAlterado =
     JSON.stringify(form.financeiro) !== financeiroOriginal || Object.keys(niveisPendentes).length > 0;
@@ -189,6 +279,27 @@ function ConfiguracaoPage() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!form.nome_municipio.trim()) throw new Error("Nome do município é obrigatório");
+      for (const [rotulo, valor] of [
+        ["CPF do Prefeito(a)", form.gestor_cpf],
+        ["CPF do Vice-Prefeito(a)", form.vice_gestor_cpf],
+        ["CPF do Secretário(a) de Saúde", form.secretario_saude_cpf],
+      ] as const) {
+        if (!cpfValido(valor)) throw new Error(`${rotulo} inválido — confira os dígitos antes de salvar.`);
+      }
+      const excecaoAtual = JSON.stringify({
+        ligado: form.permitir_envio_fora_prazo,
+        ate: form.permitir_envio_fora_prazo_ate,
+        motivo: form.permitir_envio_fora_prazo_motivo.trim(),
+      });
+      const excecaoAlterada = excecaoAtual !== excecaoOriginal;
+      if (form.permitir_envio_fora_prazo && excecaoAlterada) {
+        if (!form.permitir_envio_fora_prazo_ate || form.permitir_envio_fora_prazo_ate < hojeLocal()) {
+          throw new Error("Exceção de prazo: informe a vigência (data final, hoje ou futura).");
+        }
+        if (form.permitir_envio_fora_prazo_motivo.trim().length < 5) {
+          throw new Error("Exceção de prazo: informe o motivo (mínimo 5 caracteres).");
+        }
+      }
       const erroFin = validarFinanceiro(form.financeiro);
       if (erroFin) throw new Error(`Folha financeira: ${erroFin}`);
       // Níveis de cargo alterados na Folha financeira: grava junto com o salvar principal
@@ -208,13 +319,14 @@ function ConfiguracaoPage() {
         telefone: form.telefone.trim() || null,
         email_institucional: form.email_institucional.trim() || null,
         gestor_nome: form.gestor_nome.trim() || null,
-        gestor_cpf: form.gestor_cpf.trim() || null,
+        gestor_cpf: form.gestor_cpf.replace(/\D/g, "") ? formatCpf(form.gestor_cpf) : null,
         vice_gestor_nome: form.vice_gestor_nome.trim() || null,
-        vice_gestor_cpf: form.vice_gestor_cpf.trim() || null,
+        vice_gestor_cpf: form.vice_gestor_cpf.replace(/\D/g, "") ? formatCpf(form.vice_gestor_cpf) : null,
         secretario_saude_nome: form.secretario_saude_nome.trim() || null,
-        secretario_saude_cpf: form.secretario_saude_cpf.trim() || null,
-        brasao_url: form.brasao_url || null,
-        logotipo_url: form.logotipo_url || null,
+        secretario_saude_cpf: form.secretario_saude_cpf.replace(/\D/g, "") ? formatCpf(form.secretario_saude_cpf) : null,
+        // Grava o caminho no storage, nunca URL assinada expirável.
+        brasao_url: form.brasao_url ? caminhoStorage(form.brasao_url) : null,
+        logotipo_url: form.logotipo_url ? caminhoStorage(form.logotipo_url) : null,
         endereco: form.endereco as unknown as never,
         parametros: {
           ...(((config?.parametros ?? {}) as Record<string, unknown>) || {}),
@@ -224,6 +336,15 @@ function ConfiguracaoPage() {
           limite_plantoes: form.limite_plantoes === "" ? null : Number(form.limite_plantoes),
           mensagem_topo: form.mensagem_topo.trim() || null,
           permitir_envio_fora_prazo: form.permitir_envio_fora_prazo,
+          permitir_envio_fora_prazo_ate: form.permitir_envio_fora_prazo_ate || null,
+          permitir_envio_fora_prazo_motivo: form.permitir_envio_fora_prazo_motivo.trim() || null,
+          // Autor/data da exceção: registrados ao ligar ou alterar a exceção.
+          permitir_envio_fora_prazo_por: excecaoAlterada
+            ? (userCtx?.nome_completo || userCtx?.email || userCtx?.id || null)
+            : (form.permitir_envio_fora_prazo_por || null),
+          permitir_envio_fora_prazo_em: excecaoAlterada
+            ? new Date().toISOString()
+            : (form.permitir_envio_fora_prazo_em || null),
           pdf_config: form.pdf_config,
           financeiro: form.financeiro,
         } as unknown as never,
@@ -266,11 +387,8 @@ function ConfiguracaoPage() {
         .from("assinaturas")
         .upload(path, file, { upsert: true });
       if (error) throw error;
-      const { data } = await supabase.storage
-        .from("assinaturas")
-        .createSignedUrl(path, 60 * 60 * 24 * 365);
-      const url = data?.signedUrl ?? path;
-      setForm((f) => ({ ...f, [kind === "brasao" ? "brasao_url" : "logotipo_url"]: url }));
+      // Grava só o caminho; a prévia assinada é gerada na exibição.
+      setForm((f) => ({ ...f, [kind === "brasao" ? "brasao_url" : "logotipo_url"]: path }));
       toast.success(`${kind === "brasao" ? "Brasão" : "Logotipo"} carregado`);
     } catch (e) {
       toast.error((e as Error).message);
@@ -279,7 +397,7 @@ function ConfiguracaoPage() {
     }
   }
 
-  if (permLoading || isLoading) {
+  if (permLoading || userLoading || (canManage && isLoading)) {
     return <div className="p-6 text-sm text-muted-foreground">Carregando...</div>;
   }
 
@@ -461,13 +579,7 @@ function ConfiguracaoPage() {
               onChange={(e) => setForm({ ...form, gestor_nome: e.target.value })}
             />
           </div>
-          <div>
-            <Label>CPF do Prefeito(a)</Label>
-            <Input
-              value={form.gestor_cpf}
-              onChange={(e) => setForm({ ...form, gestor_cpf: e.target.value })}
-            />
-          </div>
+          <CpfField label="CPF do Prefeito(a)" value={form.gestor_cpf} onChange={(v) => setForm({ ...form, gestor_cpf: v })} />
           <div>
             <Label>Vice-Prefeito(a)</Label>
             <Input
@@ -475,13 +587,7 @@ function ConfiguracaoPage() {
               onChange={(e) => setForm({ ...form, vice_gestor_nome: e.target.value })}
             />
           </div>
-          <div>
-            <Label>CPF do Vice-Prefeito(a)</Label>
-            <Input
-              value={form.vice_gestor_cpf}
-              onChange={(e) => setForm({ ...form, vice_gestor_cpf: e.target.value })}
-            />
-          </div>
+          <CpfField label="CPF do Vice-Prefeito(a)" value={form.vice_gestor_cpf} onChange={(v) => setForm({ ...form, vice_gestor_cpf: v })} />
           <div>
             <Label>Secretário(a) Municipal de Saúde</Label>
             <Input
@@ -489,13 +595,7 @@ function ConfiguracaoPage() {
               onChange={(e) => setForm({ ...form, secretario_saude_nome: e.target.value })}
             />
           </div>
-          <div>
-            <Label>CPF do Secretário(a) de Saúde</Label>
-            <Input
-              value={form.secretario_saude_cpf}
-              onChange={(e) => setForm({ ...form, secretario_saude_cpf: e.target.value })}
-            />
-          </div>
+          <CpfField label="CPF do Secretário(a) de Saúde" value={form.secretario_saude_cpf} onChange={(v) => setForm({ ...form, secretario_saude_cpf: v })} />
         </div>
       </section>
         </TabsContent>
@@ -583,10 +683,40 @@ function ConfiguracaoPage() {
               <div className="text-xs text-muted-foreground">
                 Se desligado, o botão "Enviar para análise" fica bloqueado após o prazo da
                 competência. Se ligado, o envio é aceito e registrado em auditoria como "fora do
-                prazo".
+                prazo", somente até a vigência informada — depois dela o bloqueio volta sozinho.
               </div>
             </div>
           </label>
+          {form.permitir_envio_fora_prazo && (
+            <div className="grid gap-4 rounded-md border p-3 md:grid-cols-2">
+              <div>
+                <Label>Vigência da exceção (até)</Label>
+                <Input
+                  type="date"
+                  min={hojeLocal()}
+                  value={form.permitir_envio_fora_prazo_ate}
+                  onChange={(e) => setForm({ ...form, permitir_envio_fora_prazo_ate: e.target.value })}
+                />
+              </div>
+              <div>
+                <Label>Motivo da exceção</Label>
+                <Input
+                  value={form.permitir_envio_fora_prazo_motivo}
+                  placeholder="Ex.: instabilidade no sistema na semana do fechamento"
+                  onChange={(e) => setForm({ ...form, permitir_envio_fora_prazo_motivo: e.target.value })}
+                />
+              </div>
+              {form.permitir_envio_fora_prazo_por && (
+                <p className="text-xs text-muted-foreground md:col-span-2">
+                  Exceção registrada por {form.permitir_envio_fora_prazo_por}
+                  {form.permitir_envio_fora_prazo_em
+                    ? ` em ${new Date(form.permitir_envio_fora_prazo_em).toLocaleString("pt-BR")}`
+                    : ""}
+                  .
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </section>
         </TabsContent>
@@ -599,9 +729,9 @@ function ConfiguracaoPage() {
           <div className="space-y-2">
             <Label>Brasão do município</Label>
             <div className="flex items-center gap-3">
-              {form.brasao_url ? (
+              {brasaoPreview ? (
                 <img
-                  src={form.brasao_url}
+                  src={brasaoPreview}
                   alt="Brasão"
                   className="h-16 w-16 rounded border object-contain bg-muted/30"
                 />
@@ -626,9 +756,9 @@ function ConfiguracaoPage() {
           <div className="space-y-2">
             <Label>Logotipo da SMS</Label>
             <div className="flex items-center gap-3">
-              {form.logotipo_url ? (
+              {logotipoPreview ? (
                 <img
-                  src={form.logotipo_url}
+                  src={logotipoPreview}
                   alt="Logotipo"
                   className="h-16 w-16 rounded border object-contain bg-muted/30"
                 />
@@ -713,6 +843,7 @@ function ConfiguracaoPage() {
             onSalvar={() => saveMutation.mutate()}
             salvando={saveMutation.isPending}
             podeEditar={canManage}
+            podeAuditar={podeAuditarFinanceiro}
           />
         </TabsContent>
         <TabsContent value="ia" forceMount className="space-y-6 data-[state=inactive]:hidden">

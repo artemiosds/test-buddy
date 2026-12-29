@@ -20,15 +20,15 @@ import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 export const Route = createFileRoute("/_authenticated/administracao/")({
   head: () => ({
     meta: [
-      { title: "Central de Governança — SMS Oriximiná" },
+      { title: "Administração do sistema — SMS Oriximiná" },
       { name: "description", content: "Acessos, parâmetros, auditoria e infraestrutura da Secretaria Municipal de Saúde." },
-      { property: "og:title", content: "Central de Governança — SMS Oriximiná" },
+      { property: "og:title", content: "Administração do sistema — SMS Oriximiná" },
       { property: "og:description", content: "Hub administrativo da Gestão da Saúde de Oriximiná." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
   }),
-  component: CentralGovernanca,
+  component: AdministracaoSistema,
 });
 
 type Item = {
@@ -43,47 +43,47 @@ type Bloco = { titulo: string; subtitulo: string; icon: LucideIcon; itens: Item[
 
 const BLOCOS: Bloco[] = [
   {
-    titulo: "Acessos & Identidade",
+    titulo: "Acessos",
     subtitulo: "Quem entra no sistema e o que pode fazer",
     icon: UserCog,
     itens: [
       { to: "/usuarios", label: "Usuários e Permissões", desc: "Operadores, unidades vinculadas e acessos", icon: UserCog, perm: "usuario.visualizar" },
-      { to: "/configuracao/perfis", label: "Perfis & Matriz de Permissões", desc: "O que cada perfil pode fazer", icon: Settings2, masterOnly: true },
-      { to: "/seguranca", label: "Segurança da Conta (2FA)", desc: "Verificação em duas etapas", icon: KeyRound },
+      { to: "/configuracao/perfis", label: "Perfis e permissões", desc: "O que cada perfil pode fazer", icon: Settings2, masterOnly: true },
+      { to: "/seguranca", label: "Segurança da conta (2FA)", desc: "Verificação em duas etapas", icon: KeyRound },
     ],
   },
   {
-    titulo: "Parâmetros & Institucional",
+    titulo: "Configurações",
     subtitulo: "Regras do município e comunicação",
     icon: Landmark,
     itens: [
-      { to: "/configuracao", label: "Configuração Municipal", desc: "Folha financeira, brasão, assinaturas, e-mail", icon: Settings2, perm: "configuracao.editar" },
-      { to: "/feriados", label: "Calendário & Feriados", desc: "Feriados e pontos facultativos", icon: CalendarDays, perm: "configuracao.editar" },
-      { to: "/tipos-unidade", label: "Tipos de Unidade", desc: "Classificação dos estabelecimentos", icon: Tag, perm: "configuracao.editar" },
-      { to: "/administracao/mural", label: "Mural de Avisos", desc: "Comunicados aos operadores", icon: Megaphone },
+      { to: "/configuracao", label: "Configurações da Secretaria", desc: "Folha financeira, brasão, assinaturas, e-mail", icon: Settings2, perm: "configuracao.editar" },
+      { to: "/feriados", label: "Feriados", desc: "Feriados e pontos facultativos", icon: CalendarDays, perm: "configuracao.editar" },
+      { to: "/tipos-unidade", label: "Tipos de unidade", desc: "Classificação dos estabelecimentos", icon: Tag, perm: "configuracao.editar" },
+      { to: "/administracao/mural", label: "Mural de avisos", desc: "Comunicados aos operadores", icon: Megaphone },
     ],
   },
   {
-    titulo: "Conformidade & Auditoria",
-    subtitulo: "Rastreabilidade e LGPD",
+    titulo: "Histórico e controle",
+    subtitulo: "Quem fez o quê no sistema (auditoria e LGPD)",
     icon: ShieldCheck,
     itens: [
-      { to: "/auditoria", label: "Trilha de Auditoria", desc: "Histórico de operações e alterações", icon: ShieldCheck, perm: "auditoria.visualizar" },
-      { to: "/relatorio-notificacoes", label: "Logs de Notificações", desc: "Entregas de e-mails e alertas", icon: Mail, masterOnly: true },
+      { to: "/auditoria", label: "Histórico de alterações (auditoria)", desc: "Quem alterou o quê, e quando", icon: ShieldCheck, perm: "auditoria.visualizar" },
+      { to: "/relatorio-notificacoes", label: "Histórico de notificações", desc: "E-mails e alertas enviados", icon: Mail, masterOnly: true },
     ],
   },
   {
-    titulo: "Infraestrutura & TI",
+    titulo: "Sistema e integrações",
     subtitulo: "Diagnóstico e integrações",
     icon: Activity,
     itens: [
-      { to: "/saude", label: "Saúde do Sistema", desc: "Diagnóstico dos serviços", icon: Activity, masterOnly: true },
-      { to: "/administracao/sistemas-externos", label: "Sistemas Externos", desc: "Conexões com outros sistemas", icon: Globe, perm: ["configuracao.editar", "usuario.gerenciar"] },
+      { to: "/saude", label: "Funcionamento do sistema", desc: "Diagnóstico dos serviços", icon: Activity, masterOnly: true },
+      { to: "/administracao/sistemas-externos", label: "Outros sistemas", desc: "Conexões com outros sistemas", icon: Globe, perm: ["configuracao.editar", "usuario.gerenciar"] },
     ],
   },
 ];
 
-function CentralGovernanca() {
+function AdministracaoSistema() {
   const { data: userCtx } = useCurrentUser();
   const { has, hasAny } = usePermissions();
   const isMaster = !!userCtx?.is_master;
@@ -108,8 +108,8 @@ function CentralGovernanca() {
             </span>
             <div>
               <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">SMS Oriximiná</p>
-              <h1 className="text-2xl font-semibold tracking-tight">Central de Governança</h1>
-              <p className="text-sm text-muted-foreground">Acessos, parâmetros, auditoria e infraestrutura em um só lugar.</p>
+              <h1 className="text-2xl font-semibold tracking-tight">Administração do sistema</h1>
+              <p className="text-sm text-muted-foreground">Acessos, configurações, histórico de alterações e funcionamento do sistema em um só lugar.</p>
             </div>
           </div>
           <div className="flex gap-2 text-xs">

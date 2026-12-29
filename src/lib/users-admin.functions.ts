@@ -2,19 +2,74 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, EVENTOS, ensureMaster, ensurePermission, emitEvento } from "./authz.server";
+import {
+  MSG_PROPRIA_ESCALADA,
+  motivoBloqueioAntiEscalada,
+} from "./users-admin-anti-escalada";
 
 /**
  * Master OU qualquer perfil com a permissão administrativa `usuario.gerenciar`
- * pode administrar usuários (criar, editar, excluir, perfil/status e vínculos).
+ * pode administrar usuários (criar, editar, excluir, perfil/status e vínculos),
+ * com trava anti-escalada: quem não é MASTER não cria nem altera conta MASTER,
+ * não promove ninguém a MASTER, não altera o próprio perfil/status/permissões/
+ * vínculos e não concede nem revoga a própria permissão `usuario.gerenciar`
+ * (nem a de terceiros). Envolvendo MASTER, só MASTER.
  */
-async function ensureGestaoUsuarios(supabase: any, userId: string) {
+async function ensureGestaoUsuarios(
+  supabase: any,
+  userId: string,
+): Promise<{ isMaster: boolean }> {
   try {
     await ensureMaster(supabase, userId);
+    return { isMaster: true };
   } catch (e) {
     // Bloqueio por 2FA deve continuar bloqueando
     if (e instanceof Error && /2fa|mfa/i.test(e.message)) throw e;
     await ensurePermission(supabase, userId, ACOES.USUARIO_GERENCIAR);
+    return { isMaster: false };
   }
+}
+
+/** Código do perfil (ex.: "MASTER") a partir do id do perfil. */
+async function codigoDoPerfil(supabaseAdmin: any, perfilId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from("perfis")
+    .select("codigo")
+    .eq("id", perfilId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return (data?.codigo as string | undefined) ?? null;
+}
+
+/** Código do perfil atual de um usuário. */
+async function codigoDoPerfilDoUsuario(
+  supabaseAdmin: any,
+  usuarioId: string,
+): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from("usuarios")
+    .select("perfil:perfis(codigo)")
+    .eq("id", usuarioId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return ((data?.perfil as { codigo?: string } | null)?.codigo as string | undefined) ?? null;
+}
+
+/** Barra ator não-MASTER quando a operação envolve conta/perfil MASTER. */
+async function barrarEnvolvendoMaster(
+  isMaster: boolean,
+  supabaseAdmin: any,
+  alvo: { usuarioId?: string; perfilId?: string },
+) {
+  if (isMaster) return;
+  const motivo = motivoBloqueioAntiEscalada({
+    isMaster,
+    alvoCodigo: alvo.usuarioId
+      ? await codigoDoPerfilDoUsuario(supabaseAdmin, alvo.usuarioId)
+      : null,
+    novoPerfilCodigo: alvo.perfilId ? await codigoDoPerfil(supabaseAdmin, alvo.perfilId) : null,
+  });
+  if (motivo) throw new Error(motivo);
 }
 
 export const createUsuario = createServerFn({ method: "POST" })
@@ -35,10 +90,11 @@ export const createUsuario = createServerFn({ method: "POST" })
   )
 
   .handler(async ({ data, context }) => {
-    await ensureGestaoUsuarios(context.supabase, context.userId);
-
+    const { isMaster } = await ensureGestaoUsuarios(context.supabase, context.userId);
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // Anti-escalada: não-MASTER não cria conta MASTER.
+    await barrarEnvolvendoMaster(isMaster, supabaseAdmin, { perfilId: data.perfil_id });
 
     const password = data.password ?? Math.random().toString(36).slice(2, 10) + "A1!";
 
@@ -169,8 +225,8 @@ export const createUsuario = createServerFn({ method: "POST" })
     return { id: newId, email: data.email, password };
   });
 
-async function assertMaster(context: { supabase: any; userId: string }) {
-  await ensureGestaoUsuarios(context.supabase, context.userId);
+async function assertGestaoUsuarios(context: { supabase: any; userId: string }) {
+  return ensureGestaoUsuarios(context.supabase, context.userId);
 }
 
 export const updateUsuario = createServerFn({ method: "POST" })
@@ -187,8 +243,10 @@ export const updateUsuario = createServerFn({ method: "POST" })
       .parse(data),
   )
   .handler(async ({ data, context }) => {
-    await assertMaster(context);
+    const { isMaster } = await assertGestaoUsuarios(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // Anti-escalada: não-MASTER não altera dados/senha de conta MASTER.
+    await barrarEnvolvendoMaster(isMaster, supabaseAdmin, { usuarioId: data.id });
 
     const authPatch: any = {};
     if (data.email) authPatch.email = data.email;
@@ -229,10 +287,13 @@ export const deleteUsuario = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data, context }) => {
-    await assertMaster(context);
+    const { isMaster } = await assertGestaoUsuarios(context);
     if (data.id === context.userId) {
       throw new Error("Você não pode excluir a própria conta.");
     }
+    // Anti-escalada: não-MASTER não exclui conta MASTER.
+    const { supabaseAdmin: adminCheck } = await import("@/integrations/supabase/client.server");
+    await barrarEnvolvendoMaster(isMaster, adminCheck, { usuarioId: data.id });
 
     // 1) Remove o cadastro e todos os vínculos via RPC (retorna JSON tratado).
     const { data: rpcData, error: rpcErr } = await context.supabase.rpc(
@@ -259,8 +320,9 @@ export const deleteUsuario = createServerFn({ method: "POST" })
   });
 
 /**
- * Ajusta perfil e/ou status do usuário. Somente Master.
- * Bloqueia o Master de rebaixar/inativar a si próprio para evitar bloqueio total.
+ * Ajusta perfil e/ou status do usuário. MASTER ou `usuario.gerenciar`,
+ * com trava anti-escalada (não-MASTER não toca em MASTER nem em si mesmo,
+ * nem promove a MASTER). Bloqueia inativar/bloquear a própria conta.
  */
 export const alterarPerfilStatusUsuario = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -277,12 +339,21 @@ export const alterarPerfilStatusUsuario = createServerFn({ method: "POST" })
       .parse(data),
   )
   .handler(async ({ data, context }) => {
-    await ensureGestaoUsuarios(context.supabase, context.userId);
+    const { isMaster } = await ensureGestaoUsuarios(context.supabase, context.userId);
     if (data.id === context.userId && (data.status === "inativo" || data.status === "bloqueado")) {
       throw new Error("Você não pode inativar/bloquear a própria conta.");
     }
+    // Anti-escalada: não-MASTER não altera o próprio perfil/status.
+    if (!isMaster && data.id === context.userId) {
+      throw new Error(MSG_PROPRIA_ESCALADA);
+    }
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // Anti-escalada: não-MASTER não altera conta MASTER nem promove a MASTER.
+    await barrarEnvolvendoMaster(isMaster, supabaseAdmin, {
+      usuarioId: data.id,
+      perfilId: data.perfil_id,
+    });
     const patch: any = {};
     if (data.perfil_id) patch.perfil_id = data.perfil_id;
     if (data.status) patch.status = data.status;
@@ -327,7 +398,9 @@ export const alterarPerfilStatusUsuario = createServerFn({ method: "POST" })
 /**
  * Aplica override individual de permissão (concedida | revogada | herdar).
  * "herdar" apaga (soft-delete) qualquer override existente.
- * Somente Master.
+ * MASTER ou `usuario.gerenciar`, com trava anti-escalada: não-MASTER não
+ * altera permissão de conta MASTER, nem as próprias, nem concede/revoga
+ * `usuario.gerenciar` de ninguém.
  */
 export const setUsuarioPermissao = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -342,8 +415,25 @@ export const setUsuarioPermissao = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    // Master or anyone with 'usuario.gerenciar' can manage permissions
-    await ensureGestaoUsuarios(supabase, userId);
+    // Master or anyone with 'usuario.gerenciar' can manage permissions,
+    // exceto envolvendo MASTER, a si mesmo ou a permissão usuario.gerenciar.
+    const { isMaster } = await ensureGestaoUsuarios(supabase, userId);
+    if (!isMaster) {
+      if (data.usuario_id === userId) throw new Error(MSG_PROPRIA_ESCALADA);
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await barrarEnvolvendoMaster(isMaster, supabaseAdmin, { usuarioId: data.usuario_id });
+      const { data: perm, error: permErr } = await supabaseAdmin
+        .from("permissoes")
+        .select("codigo")
+        .eq("id", data.permissao_id)
+        .maybeSingle();
+      if (permErr) throw new Error(permErr.message);
+      const motivo = motivoBloqueioAntiEscalada({
+        isMaster,
+        permissaoCodigo: perm?.codigo ?? null,
+      });
+      if (motivo) throw new Error(motivo);
+    }
 
     // Verifica se já há override ativo
     const { data: existing, error: exErr } = await supabase
@@ -395,7 +485,8 @@ export const setUsuarioPermissao = createServerFn({ method: "POST" })
 /**
  * Ajusta vínculos usuário↔unidade. Substitui completamente a lista (delta interno).
  * Também propaga vínculos usuário↔secretaria (derivados) e secretaria principal em usuarios.
- * Somente Master.
+ * MASTER ou `usuario.gerenciar`, com trava anti-escalada: não-MASTER não
+ * altera vínculos de conta MASTER nem os próprios (escopo é privilégio).
  */
 export const definirVinculosUsuario = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -410,7 +501,12 @@ export const definirVinculosUsuario = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    await ensureGestaoUsuarios(supabase, userId);
+    const { isMaster } = await ensureGestaoUsuarios(supabase, userId);
+    if (!isMaster) {
+      if (data.usuario_id === userId) throw new Error(MSG_PROPRIA_ESCALADA);
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await barrarEnvolvendoMaster(isMaster, supabaseAdmin, { usuarioId: data.usuario_id });
+    }
 
     // Soft-delete atuais
     const nowIso = new Date().toISOString();

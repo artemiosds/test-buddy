@@ -10,6 +10,7 @@ import {
   analyticsQueriesOk,
   analyticsQueriesEmpty,
   analyticsQueriesError,
+  countResponse,
 } from "@/test/msw-handlers";
 import { useAnalytics } from "./use-analytics";
 
@@ -177,4 +178,33 @@ describe("useAnalytics · consultas novas (11B)", () => {
     const al = result.current.alertas.data!;
     expect(al.setoresVazios).toBe(0);
   });
+  it("uses the institutional employee census when no active competence exists", async () => {
+    server.use(
+      permsHandler(),
+      userContextHandler(),
+      unidadesLookupHandler(),
+      competenciaAtivaHandler(),
+      ...analyticsQueriesEmpty(),
+      http.head(`${BASE}/profissionais`, ({ request }) => {
+        const hasSituationFilter = new URL(request.url).searchParams.has("or");
+        return countResponse(hasSituationFilter ? 0 : 884);
+      }),
+      http.head(`${BASE}/unidades`, () => countResponse(0)),
+      http.head(`${BASE}/setores`, () => countResponse(0)),
+      http.head(`${BASE}/cargos`, () => countResponse(0)),
+      http.head(`${BASE}/funcoes`, () => countResponse(0)),
+      http.head(`${BASE}/pendencias`, () => countResponse(0)),
+      http.get(`${BASE}/frequencias`, () => HttpResponse.json([])),
+      http.get(`${BASE}/v_integridade_profissionais`, () => HttpResponse.json([])),
+    );
+
+    const { result } = renderHookWithQuery(() => useAnalytics({}));
+
+    await waitFor(() => expect(result.current.kpisSituacao.data.total).toBe(884));
+
+    expect(result.current.competenciaId).toBeNull();
+    expect(result.current.kpisSituacao.data.total).toBe(884);
+    expect(result.current.kpisSituacao.data.ativos).toBe(0);
+  });
+
 });

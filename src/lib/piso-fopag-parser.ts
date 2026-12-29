@@ -7,6 +7,12 @@
  * O resultado é convertido em AOA (cabeçalho + linhas) para alimentar EXATAMENTE
  * o mesmo pipeline do Excel: Motor de Layouts → AutoMap → Match → Validação →
  * Histórico → Consolidação → Motor de Cálculo.
+ *
+ * Regras da folha (FOPAG AUXILIAR/ENFERMEIRO/TECNICO): o Valor de cada rubrica
+ * é o PENÚLTIMO número da linha (o último é a coluna Integral, que pode vir
+ * colada ao Valor, ex.: faltas 5402). O casamento é por CÓDIGO primeiro, com o
+ * texto da descrição apenas como fallback. Conferência exata, sem tolerância:
+ * Salário Base (1) + R (soma C:Q) + V (ADN 109) = Total de Proventos do PDF.
  */
 
 import { normalizarCategoriaPiso, normalizarTexto, type CategoriaPiso } from "./piso-categorias";
@@ -16,6 +22,8 @@ export type RubricaKey =
   | "dias_trabalhados"
   | "tempo_servico"
   | "insalubridade"
+  | "ferias_terco"
+  | "ferias_normais"
   | "adicional_noturno"
   | "hora_extra_100"
   | "hora_extra_50"
@@ -27,6 +35,7 @@ export type RubricaKey =
   | "grat_funcao_pct"
   | "grat_nivel_superior"
   | "incentivos"
+  | "aux_fin_piso"
   | "inss"
   | "irrf"
   | "outros_descontos"
@@ -48,44 +57,75 @@ type RubricaDef = {
   soma?: boolean;
 };
 
-/** Rubricas extraídas do contracheque, sempre pela coluna "Integral". */
+/**
+ * Rubricas extraídas do contracheque, sempre pela coluna Valor (penúltimo
+ * número da linha). Casamento por código primeiro; `re` é só fallback textual.
+ * Pares de códigos (80+81, 285+301, 115+320, 412+417) somam as ocorrências.
+ * Colunas da planilha FOPAG: C=61, D=80+81, E=207, F=4777, G=4040, H=4020,
+ * I=4010, J=285+301, K=299, L=310, M=121, N=115+320, O=283, P=412+417
+ * (413 fora), Q=4030, R=SUM(C:Q), S=8000, T=9000, U=SUM(S:T), V=109.
+ * Fora dos positivos: salário base (1) e ADN (109). Fora dos descontos:
+ * consignados, sindicato (6000), ASPEB e faltas (5402) — só INSS+IRRF.
+ */
 export const RUBRICAS_FOPAG: RubricaDef[] = [
   { key: "salario_base", header: "SALARIO BASE", codigos: ["1"], re: /SALARIO BASE/ },
-  { key: "dias_trabalhados", header: "DIAS TRABALHADOS", codigos: [], re: /DIAS|REFERENCIA/ },
+  { key: "dias_trabalhados", header: "DIAS TRABALHADOS", codigos: [], re: /DIAS TRABALHADOS/ },
   {
-    key: "tempo_servico",
-    header: "TEMPO DE SERVICO",
-    codigos: ["81"],
-    re: /GRATIFICACAO TEMPO (DE )?SERVICO|TEMPO DE SERVICO|ANUENIO|TRIENIO|QUINQUENIO|ADIC. TEMPO/,
-  },
-  { key: "insalubridade", header: "INSALUBRIDADE", codigos: ["207"], re: /INSALUBRIDADE/ },
-  {
-    key: "adicional_noturno",
-    header: "ADICIONAL NOTURNO",
-    codigos: ["109"],
-    re: /ADIC\w* NOTURNO|ADICIONAL NOTURNO|AD. NOT./,
-  },
-  { key: "hora_extra_100", header: "HORA EXTRA 100", codigos: ["4010"], re: /HORA EXTRA 100/ },
-  { key: "hora_extra_50", header: "HORA EXTRA 50", codigos: ["4020"], re: /HORA EXTRA 50/ },
-  { key: "plantao", header: "PLANTAO", codigos: ["285"], re: /PLANTAO/ },
-  { key: "sobreaviso", header: "SOBREAVISO", codigos: ["299"], re: /SOBREAVISO/ },
-  {
-    key: "vale_transporte",
-    header: "VALE TRANSPORTE",
-    codigos: ["310"],
-    re: /AUXILIO TRANSPORTE|VALE TRANSPORTE|VT/,
+    key: "aux_fin_piso",
+    header: "AUX. FIN. PISO",
+    codigos: ["4030"],
+    // Q — auxílio financeiro do piso (salário maternidade). Antes do 61 no
+    // fallback textual para não ser capturado pelo AUX.FINANC. genérico.
+    re: /AUX FIN PISO|SALARIO MATERNIDADE/,
   },
   {
     key: "aux_financeiro",
     header: "AUX.FINANC.",
     codigos: ["61"],
-    re: /COMPLEMENTO FINANCEIRO PISO|COMPLEMENTO PISO|COMPL\w* PISO ENFERMAGEM|AUX FINANC PISO/,
+    re: /AUX\.?\s*FINANC|COMPLEMENTO FINANCEIRO PISO|COMPLEMENTO PISO|COMPL\w* PISO ENFERMAGEM/,
+  },
+  {
+    key: "tempo_servico",
+    header: "TEMPO DE SERVICO",
+    codigos: ["80", "81"],
+    re: /GRATIFICACAO TEMPO (DE )?SERVICO|TEMPO DE SERVICO|TEMPO SERV|ANUENIO|TRIENIO|QUINQUENIO|ADIC. TEMPO/,
+    soma: true,
+  },
+  { key: "insalubridade", header: "INSALUBRIDADE", codigos: ["207"], re: /INSALUBRIDADE/ },
+  {
+    key: "ferias_terco",
+    header: "1/3 FERIAS",
+    codigos: ["4777"],
+    re: /1 3 (DE )?FERIAS|TERCO (CONSTITUCIONAL )?(DE )?FERIAS|FERIAS 1 3/,
+  },
+  {
+    key: "ferias_normais",
+    header: "FERIAS NORMAIS",
+    codigos: ["4040"],
+    re: /FERIAS NORMAIS|FERIAS NORMAS|\bFERIAS\b/,
+  },
+  { key: "hora_extra_50", header: "HORA EXTRA 50", codigos: ["4020"], re: /HORA EXTRA 50|H\.?E\.?\s*50/ },
+  { key: "hora_extra_100", header: "HORA EXTRA 100", codigos: ["4010"], re: /HORA EXTRA 100|H\.?E\.?\s*100/ },
+  { key: "plantao", header: "PLANTAO", codigos: ["285", "301"], re: /PLANTAO/, soma: true },
+  { key: "sobreaviso", header: "SOBREAVISO", codigos: ["299"], re: /SOBREAVISO/ },
+  {
+    key: "vale_transporte",
+    header: "VALE TRANSPORTE",
+    codigos: ["310"],
+    re: /AUXILIO TRANSPORTE|VALE TRANSPORTE|VALE TRANSP|\bVT\b/,
   },
   {
     key: "grat_funcao_vr",
     header: "GRAT.FUNCAO VR",
-    codigos: [],
-    re: /GRATIFICACAO FUNCAO \(VR\)/,
+    codigos: ["121"],
+    re: /GRAT\w*\s*FUN\w*\s*\(?VR\)?|GRATIFICACAO FUNCAO \(VR\)/,
+  },
+  {
+    key: "grat_funcao_pct",
+    header: "GRAT. FUN %VB",
+    codigos: ["115", "320"],
+    re: /GRAT\w*\s*FUN\w*.*(\bVB\b|PCT|PERCENT)/,
+    soma: true,
   },
   {
     key: "grat_nivel_superior",
@@ -96,18 +136,25 @@ export const RUBRICAS_FOPAG: RubricaDef[] = [
   {
     key: "incentivos",
     header: "INCENTIVOS",
-    codigos: ["412", "413", "417"],
+    codigos: ["412", "417"],
     re: /INCENTIVO/,
     soma: true,
   },
-  { key: "inss", header: "INSS", codigos: [], re: /\bINSS\b|I.N.S.S/ },
-  { key: "irrf", header: "IRRF", codigos: [], re: /\bIRRF\b|IMPOSTO DE RENDA|\bIRPF\b|I.R.R.F/ },
+  {
+    key: "adicional_noturno",
+    header: "ADICIONAL NOTURNO",
+    codigos: ["109"],
+    re: /ADIC\w* NOTURNO|ADICIONAL NOTURNO|AD. NOT./,
+  },
+  { key: "inss", header: "INSS", codigos: ["8000"], re: /\bINSS\b|I.N.S.S/ },
+  { key: "irrf", header: "IRRF", codigos: ["9000"], re: /\bIRRF\b|IMPOSTO DE RENDA|\bIRPF\b|I.R.R.F/ },
   {
     key: "outros_descontos",
     header: "OUTROS DESCONTOS",
     codigos: [],
-    re: /CONVENIO|CONSIGNADO|EMPRESTIMO|SINDICATO/,
-    soma: true,
+    // Consignados/sindicato/ASPEB/faltas são ignorados (ver abaixo) e nunca
+    // entram aqui: o desconto do Piso é só INSS (8000) + IRRF (9000).
+    re: /OUTROS DESCONTOS/,
   },
   {
     key: "total_proventos_folha",
@@ -131,9 +178,67 @@ export const RUBRICAS_FOPAG: RubricaDef[] = [
     key: "adn_informativo",
     header: "ADN INFORMATIVO",
     codigos: [],
-    re: /BASE PATRONAL RGPS|ADN/,
+    re: /BASE PATRONAL RGPS|BASE PATRONAL/,
   },
 ];
+
+/** Chaves que somam a coluna R = SUM(C:Q) — positivos sem salário base e sem ADN. */
+export const RUBRICAS_POSITIVAS_FOPAG: RubricaKey[] = [
+  "aux_financeiro",
+  "tempo_servico",
+  "insalubridade",
+  "ferias_terco",
+  "ferias_normais",
+  "hora_extra_50",
+  "hora_extra_100",
+  "plantao",
+  "sobreaviso",
+  "vale_transporte",
+  "grat_funcao_vr",
+  "grat_funcao_pct",
+  "grat_nivel_superior",
+  "incentivos",
+  "aux_fin_piso",
+];
+
+/**
+ * Códigos explicitamente ignorados: 413 (fora dos incentivos), 5402 (faltas),
+ * 6000 (sindicato) e 10003 (base patronal/ADN informativo). Linha ignorada
+ * não é capturada, não vira "rubrica não reconhecida" e não bloqueia nada.
+ */
+export const CODIGOS_IGNORADOS_FOPAG = new Set(["413", "5402", "6000", "10003"]);
+
+const RE_DESCRICAO_IGNORADA = /CONSIGNADO|CONVENIO|EMPRESTIMO|\bASPEB\b|SINDICATO|\bFALTAS?\b/;
+
+/** true para linha que deve ser ignorada por completo (código ou descrição). */
+export function linhaIgnoradaFopag(norm: string, codigo?: string | null): boolean {
+  if (codigo && CODIGOS_IGNORADOS_FOPAG.has(codigo)) return true;
+  return RE_DESCRICAO_IGNORADA.test(norm);
+}
+
+/**
+ * Exceção fixa da FOPAG: este servidor é contabilizado uma única vez
+ * (deduplicação mantém 1 ocorrência) e com ADN (109) igual a zero.
+ * A conferência contra o Total de Proventos do PDF é feita com o ADN
+ * original, antes da zeragem, para não gerar divergência artificial.
+ */
+export const EXCECAO_FOPAG = {
+  nome: "CARLOS AUGUSTO FERNANDES BETA",
+  cpf: "68336039791",
+  matricula: "4809",
+} as const;
+
+export function ehExcecaoFopag(f: {
+  nome?: string | null;
+  cpf?: string | null;
+  matricula?: string | null;
+}): boolean {
+  const cpf = String(f.cpf ?? "").replace(/\D+/g, "");
+  if (cpf && cpf === EXCECAO_FOPAG.cpf) return true;
+  const matricula = normalizarMatricula(f.matricula);
+  const nome = normalizarTexto(f.nome ?? "");
+  return matricula === EXCECAO_FOPAG.matricula && nome === EXCECAO_FOPAG.nome;
+}
 
 export type FopagFuncionario = {
   nome: string | null;
@@ -180,6 +285,34 @@ export type FopagExtracao = {
   rubricasNaoReconhecidas: string[];
   /** Quantidade de correções automáticas aplicadas. */
   correcoesAutomaticas: number;
+  /**
+   * Conferência da soma dos funcionários contra a seção RESUMO do documento,
+   * quando ela existe no PDF. Ausente (undefined) quando não há RESUMO —
+   * ausência não é divergência nem bloqueio.
+   */
+  resumoConferencia?: ResumoConferenciaFopag;
+};
+
+/** Soma dos funcionários × totais impressos na seção RESUMO do PDF. */
+export type ResumoConferenciaFopag = {
+  /** Totais lidos no RESUMO (null quando a linha não aparece). */
+  totalProventosResumo: number | null;
+  totalDescontosResumo: number | null;
+  valorLiquidoResumo: number | null;
+  /** Soma dos funcionários extraídos (enfermagem, já deduplicados). */
+  somaTotalProventos: number;
+  somaTotalDescontos: number;
+  somaValorLiquido: number;
+  /** soma − RESUMO, exato ao centavo (null sem linha no RESUMO). */
+  diferencaProventos: number | null;
+  diferencaDescontos: number | null;
+  diferencaLiquido: number | null;
+  /** Totais por rubrica lidos no RESUMO (penúltimo número da linha). */
+  rubricasResumo: Partial<Record<RubricaKey, number>>;
+  /** Rubricas cuja soma difere do RESUMO (diferença exata, sem tolerância). */
+  diferencasRubricas: { key: RubricaKey; resumo: number; soma: number; diferenca: number }[];
+  /** true quando toda diferença disponível é R$ 0,00. */
+  confere: boolean;
 };
 
 
@@ -249,17 +382,57 @@ export function limparTexto(v: unknown): string {
 
 const RE_MOEDA = /-?\d{1,3}(?:\.\d{3})+,\d{2}|-?\d+,\d{2}|-?\d+\.\d{2}\b/g;
 
-/** Último valor monetário da linha = coluna "Integral" do contracheque. */
-function valorIntegralDaLinha(linha: string): number {
+/**
+ * Valor da rubrica = PENÚLTIMO número da linha; o último é a coluna Integral
+ * (que pode vir colada ao Valor, sem espaço — ex.: faltas 5402 — e mesmo
+ * assim os dois valores são separados pela regex monetária). Linha com um
+ * único valor (totais impressos) usa esse valor.
+ */
+export function valorPenultimoDaLinha(linha: string): number {
   const achados = linha.match(RE_MOEDA);
   if (!achados || achados.length === 0) return 0;
-  return normalizarValor(achados[achados.length - 1]);
+  return normalizarValor(achados.length >= 2 ? achados[achados.length - 2] : achados[0]);
 }
+
+const TODAS_RUBRICAS: RubricaKey[] = [
+  "salario_base",
+  "dias_trabalhados",
+  "tempo_servico",
+  "insalubridade",
+  "ferias_terco",
+  "ferias_normais",
+  "adicional_noturno",
+  "hora_extra_100",
+  "hora_extra_50",
+  "plantao",
+  "sobreaviso",
+  "vale_transporte",
+  "aux_financeiro",
+  "grat_funcao_vr",
+  "grat_funcao_pct",
+  "grat_nivel_superior",
+  "incentivos",
+  "aux_fin_piso",
+  "inss",
+  "irrf",
+  "outros_descontos",
+  "total_positivos",
+  "total_desconto",
+  "total_proventos_folha",
+  "total_descontos_folha",
+  "valor_liquido_folha",
+  "adn_informativo",
+];
 
 function rubricasVazias(): Record<RubricaKey, number> {
   const out = {} as Record<RubricaKey, number>;
-  for (const r of RUBRICAS_FOPAG) out[r.key] = 0;
+  for (const k of TODAS_RUBRICAS) out[k] = 0;
   return out;
+}
+
+/** Centavos inteiros — conferência exata, sem tolerância nem erro de float. */
+function centavos(v: number): number {
+  return Math.round((v || 0) * 100);
 }
 
 /** Detecta a competência (YYYY-MM) em qualquer trecho do documento. */
@@ -378,37 +551,89 @@ function extrairCpf(bloco: string): string | null {
   return m2 ? normalizarCpf(m2[1]) : null;
 }
 
-/** Lê as rubricas do bloco sempre pela coluna Integral (último valor da linha). */
+const DEF_POR_CODIGO = new Map<string, RubricaDef>();
+for (const def of RUBRICAS_FOPAG) for (const c of def.codigos) DEF_POR_CODIGO.set(c, def);
+
+const RE_RESUMO = /^RESUMO\b/;
+const CHAVES_TOTAIS: RubricaKey[] = [
+  "total_proventos_folha",
+  "total_descontos_folha",
+  "valor_liquido_folha",
+];
+
+/** Código da rubrica no início da linha ("109 ADIC. NOTURNO", "61 - AUX..."). */
+function codigoDaLinha(norm: string): string | null {
+  // "1/3 FERIAS" normaliza para "1 3 FERIAS": o 1 não é o código do salário base.
+  if (/^1 3 FERIAS\b/.test(norm)) return null;
+  return /^(\d{1,6})\b/.exec(norm)?.[1] ?? null;
+}
+
+/**
+ * Resolve a linha para uma rubrica: código primeiro, texto como fallback.
+ * Linha ignorada (413/5402/6000/10003, consignado, sindicato, ASPEB, faltas)
+ * resolve para null e nunca é capturada. ADN só pela rubrica 109: linha com
+ * outro código e descrição de adicional noturno não entra no V.
+ */
+function resolverRubrica(norm: string): RubricaDef | null {
+  const codigo = codigoDaLinha(norm);
+  if (linhaIgnoradaFopag(norm, codigo)) return null;
+  if (codigo) {
+    const porCodigo = DEF_POR_CODIGO.get(codigo);
+    if (porCodigo) return porCodigo;
+  }
+  for (const def of RUBRICAS_FOPAG) {
+    if (def.key === "adicional_noturno" && codigo && codigo !== "109") continue;
+    if (def.re.test(norm)) return def;
+  }
+  return null;
+}
+
+/**
+ * Lê as rubricas do bloco pela coluna Valor (penúltimo número da linha).
+ * Depois de um cabeçalho RESUMO, só as linhas de totais ainda são lidas para
+ * o funcionário (quando o RESUMO é do próprio contracheque); as linhas de
+ * rubrica do RESUMO do documento nunca poluem o último funcionário.
+ */
 export function extrairRubricas(bloco: string): Record<RubricaKey, number> {
   const rubricas = rubricasVazias();
-  const linhas = bloco.split(/\r?\n/);
-  for (const linhaBruta of linhas) {
+  let emResumo = false;
+  for (const linhaBruta of bloco.split(/\r?\n/)) {
     const linha = limparTexto(linhaBruta);
     if (!linha) continue;
     const norm = normalizarTexto(linha);
     if (!norm) continue;
-    const codigoRubrica = /^(\d{1,6})\s+/.exec(norm)?.[1];
-    for (const def of RUBRICAS_FOPAG) {
-      // ADN é exclusivo da rubrica 109: nunca incluir códigos de outras verbas.
-      if (def.key === "adicional_noturno" && codigoRubrica && codigoRubrica !== "109") continue;
-      if (!def.re.test(norm)) continue;
-      const valor = valorIntegralDaLinha(linha);
-      if (valor === 0 && rubricas[def.key] !== 0) continue;
-      if (def.soma) rubricas[def.key] += valor;
-      else if (rubricas[def.key] === 0) rubricas[def.key] = valor;
-      break;
+    if (RE_RESUMO.test(norm)) {
+      emResumo = true;
+      continue;
     }
+    const def = resolverRubrica(norm);
+    if (!def) continue;
+    if (emResumo && !CHAVES_TOTAIS.includes(def.key)) continue;
+    const valor = valorPenultimoDaLinha(linha);
+    if (valor === 0 && rubricas[def.key] !== 0) continue;
+    if (def.soma) rubricas[def.key] += valor;
+    else if (rubricas[def.key] === 0) rubricas[def.key] = valor;
   }
   return rubricas;
 }
 
-/** Linhas que parecem rubrica (código + descrição + valor) mas nenhum alias cobriu. */
+/**
+ * Linhas que parecem rubrica (código + descrição + valor) mas nenhum código
+ * nem alias cobriu. Linhas ignoradas (413/5402/6000/10003, consignados,
+ * sindicato, ASPEB, faltas) e a seção RESUMO nunca entram aqui.
+ */
 export function rubricasNaoReconhecidasDoBloco(bloco: string): string[] {
   const out: string[] = [];
+  let emResumo = false;
   for (const linhaBruta of bloco.split(/\r?\n/)) {
     const linha = limparTexto(linhaBruta);
     const norm = normalizarTexto(linha);
     if (!norm || norm.length < 6) continue;
+    if (RE_RESUMO.test(norm)) {
+      emResumo = true;
+      continue;
+    }
+    if (emResumo) continue;
     if (!RE_MOEDA.test(linha)) {
       RE_MOEDA.lastIndex = 0;
       continue;
@@ -417,7 +642,8 @@ export function rubricasNaoReconhecidasDoBloco(bloco: string): string[] {
     if (!/[A-Z]{4,}/.test(norm)) continue;
     if (/(CPF|CARGO|LOTACAO|MATRICULA|FUNCIONARIO|SERVIDOR|ADMISSAO|BANCO|AGENCIA|CONTA|PREFEITURA|FOLHA)/.test(norm))
       continue;
-    if (RUBRICAS_FOPAG.some((d) => d.re.test(norm))) continue;
+    if (linhaIgnoradaFopag(norm, codigoDaLinha(norm))) continue;
+    if (resolverRubrica(norm)) continue;
     const desc = norm.replace(RE_MOEDA, "").replace(/\s+/g, " ").trim();
     RE_MOEDA.lastIndex = 0;
     if (desc && !out.includes(desc)) out.push(desc.slice(0, 60));
@@ -442,71 +668,47 @@ function calcularConfianca(f: FuncionarioBase): number {
   return checks.filter(Boolean).length / checks.length;
 }
 
-/** Rubricas que compõem o Total de Proventos. */
-const CHAVES_PROVENTOS: RubricaKey[] = [
-  "salario_base",
-  "tempo_servico",
-  "insalubridade",
-  "adicional_noturno",
-  "hora_extra_100",
-  "hora_extra_50",
-  "plantao",
-  "sobreaviso",
-  "vale_transporte",
-  "aux_financeiro",
-  "grat_funcao_vr",
-  "grat_nivel_superior",
-  "incentivos",
-];
+/** R em centavos: soma C:Q (positivos sem salário base e sem ADN). */
+function totalPositivosCentavos(r: Record<RubricaKey, number>): number {
+  return RUBRICAS_POSITIVAS_FOPAG.reduce((s, k) => s + centavos(r[k]), 0);
+}
 
-const TOLERANCIA = 0.05;
-
-/** Validações financeiras cruzadas — divergência vira pendência, nunca silêncio. */
+/**
+ * Conferência exata, diferença R$ 0,00, SEM tolerância e SEM autocorreção:
+ * Salário Base (1) + R (SUM C:Q) + V (ADN 109) = Total de Proventos do PDF.
+ * Total ausente não é preenchido pela soma — vira divergência explícita.
+ */
 export function validarFinanceiro(r: Record<RubricaKey, number>): string[] {
   const out: string[] = [];
-  const somaProventos = CHAVES_PROVENTOS.reduce((s, k) => s + (r[k] || 0), 0);
-  if (r.total_proventos_folha > 0 && Math.abs(somaProventos - r.total_proventos_folha) > TOLERANCIA) {
+  const somaProventos =
+    centavos(r.salario_base) + totalPositivosCentavos(r) + centavos(r.adicional_noturno);
+  if (r.total_proventos_folha > 0) {
+    const diferenca = somaProventos - centavos(r.total_proventos_folha);
+    if (diferenca !== 0) {
+      out.push(
+        `Total de proventos (${r.total_proventos_folha.toFixed(2)}) difere de Salário Base + R + V (${(somaProventos / 100).toFixed(2)}); diferença de ${(diferenca / 100).toFixed(2)}.`,
+      );
+    }
+  } else if (somaProventos > 0) {
     out.push(
-      `Total de proventos (${r.total_proventos_folha.toFixed(2)}) difere da soma das rubricas (${somaProventos.toFixed(2)}).`,
+      "Total de proventos não localizado no PDF; conferência Salário Base + R + V impossível (sem autocorreção).",
     );
   }
-  const somaDescontos = (r.inss || 0) + (r.irrf || 0);
-  if (r.total_descontos_folha > 0 && somaDescontos - r.total_descontos_folha > TOLERANCIA) {
+  const somaDescontos = centavos(r.inss) + centavos(r.irrf);
+  if (r.total_descontos_folha > 0 && somaDescontos - centavos(r.total_descontos_folha) > 0) {
     out.push(
-      `Total de descontos (${r.total_descontos_folha.toFixed(2)}) menor que INSS + IRRF (${somaDescontos.toFixed(2)}).`,
+      `Total de descontos (${r.total_descontos_folha.toFixed(2)}) menor que INSS + IRRF (${(somaDescontos / 100).toFixed(2)}).`,
     );
   }
   if (r.valor_liquido_folha > 0 && r.total_proventos_folha > 0) {
-    const esperado = r.total_proventos_folha - r.total_descontos_folha;
-    if (Math.abs(esperado - r.valor_liquido_folha) > TOLERANCIA) {
+    const esperado = centavos(r.total_proventos_folha) - centavos(r.total_descontos_folha);
+    if (esperado - centavos(r.valor_liquido_folha) !== 0) {
       out.push(
-        `Líquido (${r.valor_liquido_folha.toFixed(2)}) difere de proventos - descontos (${esperado.toFixed(2)}).`,
+        `Líquido (${r.valor_liquido_folha.toFixed(2)}) difere de proventos - descontos (${(esperado / 100).toFixed(2)}).`,
       );
     }
   }
   return out;
-}
-
-/**
- * Correções automáticas conservadoras: só preenche totais AUSENTES a partir das
- * rubricas já lidas. Nunca sobrescreve um valor impresso na folha.
- */
-function autocorrigir(r: Record<RubricaKey, number>): string[] {
-  const feitas: string[] = [];
-  const somaProventos = CHAVES_PROVENTOS.reduce((s, k) => s + (r[k] || 0), 0);
-  if (r.total_proventos_folha === 0 && somaProventos > 0) {
-    r.total_proventos_folha = Number(somaProventos.toFixed(2));
-    feitas.push("Total de proventos calculado pela soma das rubricas.");
-  }
-  if (r.total_descontos_folha === 0 && r.inss + r.irrf > 0) {
-    r.total_descontos_folha = Number((r.inss + r.irrf).toFixed(2));
-    feitas.push("Total de descontos calculado por INSS + IRRF.");
-  }
-  if (r.valor_liquido_folha === 0 && r.total_proventos_folha > 0) {
-    r.valor_liquido_folha = Number((r.total_proventos_folha - r.total_descontos_folha).toFixed(2));
-    feitas.push("Líquido calculado por proventos - descontos.");
-  }
-  return feitas;
 }
 
 function montar(parcial: FuncionarioBase, confiancaCampos: Record<string, number> = {}): FopagFuncionario {
@@ -514,35 +716,48 @@ function montar(parcial: FuncionarioBase, confiancaCampos: Record<string, number
   const confianca = confIA.length
     ? (calcularConfianca(parcial) + confIA.reduce((s, v) => s + v, 0) / confIA.length) / 2
     : calcularConfianca(parcial);
-  
-  const correcoes = autocorrigir(parcial.rubricas);
-  const divergencias = validarFinanceiro(parcial.rubricas);
-  
+
+  const r = parcial.rubricas;
+  // R e U calculados (não lidos): R = SUM(C:Q), U = INSS + IRRF.
+  r.total_positivos = totalPositivosCentavos(r) / 100;
+  r.total_desconto = (centavos(r.inss) + centavos(r.irrf)) / 100;
+
+  // Conferência exata ANTES da exceção: o Total de Proventos do PDF inclui o
+  // ADN original; zerar antes geraria divergência artificial. Sem
+  // autocorreção de totais ausentes — ausência vira divergência.
+  const divergencias = validarFinanceiro(r);
+  const correcoes: string[] = [];
+
+  if (ehExcecaoFopag(parcial) && r.adicional_noturno !== 0) {
+    r.adicional_noturno = 0;
+    correcoes.push("Exceção fixa da FOPAG: ADN (109) zerado; servidor contabilizado uma única vez.");
+  }
+
   if (parcial.cpf && !cpfValido(parcial.cpf)) {
     divergencias.push(`CPF inválido (dígitos verificadores): ${parcial.cpf}.`);
   }
 
-  // Regra Crítica: Validação Semântica de Dias
-  let confValidacao = 1;
-  let statusValidacao: "READY" | "REVIEW_REQUIRED" | "ERROR" = "READY";
-  
-  // Se dias_trabalhados for estranho (muito alto ou tempo de serviço vazando)
-  if (parcial.rubricas.dias_trabalhados > 31 || parcial.rubricas.dias_trabalhados === parcial.rubricas.tempo_servico) {
-    confValidacao = 0;
-    statusValidacao = "REVIEW_REQUIRED";
-    divergencias.push(`Alerta Semântico: Dias Trabalhados (${parcial.rubricas.dias_trabalhados}) parece incorreto (vazamento de Tempo de Serviço ou valor > 31).`);
+  // Validação semântica de dias (só quando há valor: 0 = 0 não é vazamento).
+  const dias = r.dias_trabalhados;
+  if (dias > 31 || (dias > 0 && r.tempo_servico > 0 && dias === r.tempo_servico)) {
+    divergencias.push(
+      `Alerta Semântico: Dias Trabalhados (${dias}) parece incorreto (vazamento de Tempo de Serviço ou valor > 31).`,
+    );
   }
 
-  return { 
-    ...parcial, 
-    confiancaCampos, 
-    confianca, 
-    divergencias, 
+  const statusValidacao: "READY" | "REVIEW_REQUIRED" | "ERROR" = divergencias.length
+    ? "REVIEW_REQUIRED"
+    : "READY";
+
+  return {
+    ...parcial,
+    confiancaCampos,
+    confianca,
+    divergencias,
     correcoes,
-    // Novos campos de confiança e status
     confidence_extraction: confianca,
-    confidence_validation: confValidacao,
-    validation_status: statusValidacao
+    confidence_validation: divergencias.length ? 0 : 1,
+    validation_status: statusValidacao,
   };
 }
 
@@ -565,6 +780,9 @@ export function parseBloco(bloco: string, pagina: number | null = null): FopagFu
 
 /** Chave de identidade para deduplicar blocos repetidos (sobreposição de lotes). */
 function chaveIdentidade(f: FopagFuncionario): string {
+  // Exceção fixa: uma única ocorrência, mesmo se CPF/matrícula variarem entre
+  // os blocos repetidos.
+  if (ehExcecaoFopag(f)) return "excecao-fopag";
   return f.cpf ?? f.matricula ?? f.nome ?? "";
 }
 
@@ -589,9 +807,90 @@ function deduplicar(brutos: FopagFuncionario[]): FopagFuncionario[] {
   return [...mapa.values(), ...semChave];
 }
 
+/**
+ * Conferência da soma dos funcionários contra a seção RESUMO do documento.
+ * Diferenças exatas ao centavo; o ADN da exceção fixa é excluído da
+ * comparação por rubrica (foi zerado por regra, o RESUMO traz o original).
+ */
+function conferirResumo(
+  funcionarios: FopagFuncionario[],
+  linhasResumo: string[],
+): ResumoConferenciaFopag | undefined {
+  if (!linhasResumo.length) return undefined;
+  const rubricasResumo: Partial<Record<RubricaKey, number>> = {};
+  let totalProventosResumo: number | null = null;
+  let totalDescontosResumo: number | null = null;
+  let valorLiquidoResumo: number | null = null;
+  const comparaveis = new Set<RubricaKey>([
+    "salario_base",
+    ...RUBRICAS_POSITIVAS_FOPAG,
+    "adicional_noturno",
+    "inss",
+    "irrf",
+  ]);
+  for (const linhaBruta of linhasResumo) {
+    const linha = limparTexto(linhaBruta);
+    const norm = normalizarTexto(linha);
+    if (!norm || RE_RESUMO.test(norm)) continue;
+    const def = resolverRubrica(norm);
+    if (!def) continue;
+    const valor = valorPenultimoDaLinha(linha);
+    if (def.key === "total_proventos_folha") totalProventosResumo = valor;
+    else if (def.key === "total_descontos_folha") totalDescontosResumo = valor;
+    else if (def.key === "valor_liquido_folha") valorLiquidoResumo = valor;
+    else if (comparaveis.has(def.key))
+      rubricasResumo[def.key] = (rubricasResumo[def.key] ?? 0) + valor;
+  }
+  if (
+    totalProventosResumo == null &&
+    totalDescontosResumo == null &&
+    valorLiquidoResumo == null &&
+    !Object.keys(rubricasResumo).length
+  )
+    return undefined;
+
+  const soma = (k: RubricaKey) =>
+    funcionarios.reduce((acc, f) => acc + centavos(f.rubricas[k]), 0);
+  const diferenca = (somaCentavos: number, resumo: number | null) =>
+    resumo == null ? null : (somaCentavos - centavos(resumo)) / 100;
+  const temExcecao = funcionarios.some((f) => ehExcecaoFopag(f));
+  const diferencasRubricas = (Object.entries(rubricasResumo) as [RubricaKey, number][])
+    .filter(([key]) => !(temExcecao && key === "adicional_noturno"))
+    .map(([key, resumo]) => ({
+      key,
+      resumo,
+      soma: soma(key) / 100,
+      diferenca: (soma(key) - centavos(resumo)) / 100,
+    }))
+    .filter((d) => d.diferenca !== 0);
+
+  const diferencaProventos = diferenca(soma("total_proventos_folha"), totalProventosResumo);
+  const diferencaDescontos = diferenca(soma("total_descontos_folha"), totalDescontosResumo);
+  const diferencaLiquido = diferenca(soma("valor_liquido_folha"), valorLiquidoResumo);
+  return {
+    totalProventosResumo,
+    totalDescontosResumo,
+    valorLiquidoResumo,
+    somaTotalProventos: soma("total_proventos_folha") / 100,
+    somaTotalDescontos: soma("total_descontos_folha") / 100,
+    somaValorLiquido: soma("valor_liquido_folha") / 100,
+    diferencaProventos,
+    diferencaDescontos,
+    diferencaLiquido,
+    rubricasResumo,
+    diferencasRubricas,
+    confere:
+      diferencasRubricas.length === 0 &&
+      [diferencaProventos, diferencaDescontos, diferencaLiquido].every(
+        (d) => d == null || d === 0,
+      ),
+  };
+}
+
 function finalizar(
   brutos: FopagFuncionario[],
   competencia: string | null,
+  linhasResumo: string[] = [],
 ): FopagExtracao {
   const funcionarios: FopagFuncionario[] = [];
   const cargosIgnorados: string[] = [];
@@ -647,6 +946,7 @@ function finalizar(
     ).map((r) => r.header),
     rubricasNaoReconhecidas: naoReconhecidas.slice(0, 40),
     correcoesAutomaticas: funcionarios.reduce((s, f) => s + f.correcoes.length, 0),
+    resumoConferencia: conferirResumo(funcionarios, linhasResumo),
   };
 }
 
@@ -657,8 +957,11 @@ function finalizar(
  */
 export function parseFopagTexto(paginas: string[]): FopagExtracao {
   const brutos: FopagFuncionario[] = [];
+  const linhasResumo: string[] = [];
   let atual: string[] | null = null;
   let paginaBloco = 1;
+  let emResumo = false;
+  let cabecalhosResumo = 0;
 
   const fechar = () => {
     if (atual && atual.length) {
@@ -675,6 +978,19 @@ export function parseFopagTexto(paginas: string[]): FopagExtracao {
         fechar();
         atual = [linha];
         paginaBloco = idx + 1;
+        emResumo = false;
+      } else if (RE_RESUMO.test(normalizarTexto(linha))) {
+        // Seção RESUMO (do documento ou do contracheque): as linhas de
+        // rubrica vão para a conferência contra a soma, nunca para o último
+        // funcionário; as de totais ainda alimentam o bloco aberto, caso os
+        // totais só apareçam dentro do RESUMO do contracheque.
+        emResumo = true;
+        cabecalhosResumo++;
+        linhasResumo.push(linha);
+      } else if (emResumo) {
+        linhasResumo.push(linha);
+        const def = resolverRubrica(normalizarTexto(linha));
+        if (atual && def && CHAVES_TOTAIS.includes(def.key)) atual.push(linha);
       } else if (atual) {
         atual.push(linha);
       }
@@ -682,7 +998,13 @@ export function parseFopagTexto(paginas: string[]): FopagExtracao {
   });
   fechar();
 
-  return finalizar(brutos, detectarCompetenciaFopag(paginas.join("\n")));
+  // RESUMO repetido é do contracheque (totais já lidos por funcionário);
+// só um único RESUMO é o do documento, conferido contra a soma.
+  return finalizar(
+    brutos,
+    detectarCompetenciaFopag(paginas.join("\n")),
+    cabecalhosResumo === 1 ? linhasResumo : [],
+  );
 }
 
 /** Aceita tanto `campo: valor` quanto `campo: { valor, confidence }`. */

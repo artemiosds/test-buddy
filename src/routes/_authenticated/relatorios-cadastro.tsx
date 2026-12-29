@@ -1,7 +1,6 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -31,8 +30,14 @@ import {
   exportarPdfInstitucional,
   type ExportColumn,
 } from "@/lib/relatorios-gerenciais-export";
+import { cpfVisivel, nivelPrivacidade } from "@/lib/lgpd";
+import {
+  CAMPOS_SENSIVEIS_CADASTRO,
+  escopoUnidadesRelatorio,
+  podeDadosSensiveis,
+} from "@/lib/relatorios-permissoes";
 
-export const Route = createFileRoute("/_authenticated/relatorios-cadastro")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-cadastro")({ 
   component: RelatorioCadastroPage,
 });
 
@@ -131,12 +136,18 @@ const CAMPOS: CampoDef[] = [
   { id: "observacoes", label: "Observações", value: (r) => r.observacoes, width: 40 },
 ];
 
-const SELECT_COLS =
-  "id,nome_completo,nome_social,matricula,cpf,rg,pis_pasep,cns,sexo," +
-  "data_nascimento,telefone,email,endereco_completo,data_admissao," +
-  "data_desligamento,carga_horaria_semanal,jornada,status,situacao_funcional," +
-  "conselho_classe,conselho_numero,conselho_uf,banco,agencia,conta_corrente," +
+// Select mínimo: sem a trava de dados sensíveis, RG/PIS/PASEP/CNS,
+// nascimento, contato, endereço e banco/agência/conta nem são buscados.
+// O CPF é buscado para exibir a máscara parcial da matriz LGPD e é
+// mascarado já na chegada (ver queryFn), salvo nível completo.
+const SELECT_BASE =
+  "id,nome_completo,nome_social,matricula,cpf,sexo," +
+  "data_admissao,data_desligamento,carga_horaria_semanal,jornada,status," +
+  "situacao_funcional,conselho_classe,conselho_numero,conselho_uf," +
   "observacoes,cargo_id,funcao_id,unidade_id,setor_id,vinculo_id";
+const SELECT_SENSIVEL =
+  ",rg,pis_pasep,cns,data_nascimento,telefone,email,endereco_completo," +
+  "banco,agencia,conta_corrente";
 
 
 // ------------------------------------------------------- multiselect UI
@@ -199,16 +210,31 @@ function MultiSelect({
 
 function RelatorioCadastroPage() {
   const { has, isLoading: permLoading } = usePermissions();
-  const { data: me } = useCurrentUser();
+  const { data: me, isLoading: meLoading } = useCurrentUser();
   const isMaster = !!me?.is_master;
   const canView = isMaster || has("relatorio.visualizar");
   const canExport = isMaster || has("relatorio.exportar");
+  // Trava de dados sensíveis: `relatorio.dados_sensiveis` não existe na
+  // tabela de permissões (conferido em 28/12/2026), então a trava efetiva
+  // é a permissão salarial existente. Ver relatorios-permissoes.ts.
+  const podeSensiveis = podeDadosSensiveis({ isMaster, has });
+  const nivel = nivelPrivacidade({ isMaster, has });
+  // Escopo de unidades: GESTOR amplo salvo restrição do MASTER;
+  // CONSULTA/ADMINISTRATIVO limitados aos vínculos (sem vínculo, nada).
+  const escopo = escopoUnidadesRelatorio(me);
+  const escopoKey = escopo === null ? "global" : escopo.join(",");
 
   const { data: cargos } = useCargosLookup();
   const { data: funcoes } = useFuncoesLookup();
   const { data: unidades } = useUnidadesLookup();
   const { data: vinculos } = useVinculosLookup();
   const { data: setores } = useSetoresLookup();
+  // O seletor de unidades só oferece unidades dentro do escopo do usuário.
+  const unidadesDoEscopo = useMemo(() => {
+    const todas = unidades ?? [];
+    if (escopo === null) return todas;
+    return todas.filter((u) => escopo.includes(u.id));
+  }, [unidades, escopo]);
 
   const [selCargos, setSelCargos] = useState<string[]>([]);
   const [selFuncoes, setSelFuncoes] = useState<string[]>([]);
@@ -221,45 +247,116 @@ function RelatorioCadastroPage() {
   );
   const [gerando, setGerando] = useState(false);
 
+  // Sem a trava, campo sensível não fica nem selecionado no estado.
+  useEffect(() => {
+    if (podeSensiveis || permLoading || meLoading) return;
+    setCampos((prev) => {
+      const limpos = prev.filter((id) => !CAMPOS_SENSIVEIS_CADASTRO.has(id));
+      return limpos.length === prev.length ? prev : limpos;
+    });
+  }, [podeSensiveis, permLoading, meLoading]);
+
+  const camposPermitidos = useMemo(
+    () =>
+      CAMPOS.filter((c) => podeSensiveis || !CAMPOS_SENSIVEIS_CADASTRO.has(c.id)),
+    [podeSensiveis],
+  );
+
   const colunas = useMemo<ExportColumn<Row>[]>(
     () =>
       campos
-        .map((id) => CAMPOS.find((c) => c.id === id))
+        .map((id) => camposPermitidos.find((c) => c.id === id))
         .filter((c): c is CampoDef => !!c)
         .map((c) => ({ header: c.label, value: c.value, width: c.width })),
-    [campos],
+    [campos, camposPermitidos],
   );
 
   const {
-    data: rows,
+    data: resultado,
     isLoading,
     error: queryError,
-  } = useQuery<Row[]>({
-    queryKey: ["rel-cadastro", selUnidades.join(","), selVinculos.join(","), status],
-    enabled: canView,
+  } = useQuery<{ rows: Row[]; truncado: boolean }>({
+    queryKey: [
+      "rel-cadastro",
+      me?.id ?? "sem-usuario",
+      escopoKey,
+      podeSensiveis,
+      nivel,
+      selUnidades.join(","),
+      selVinculos.join(","),
+      status,
+    ],
+    // Só busca depois de saber quem é o usuário, o escopo e a trava:
+    // consultar antes disso poderia trazer a rede toda sem máscara.
+    enabled: canView && !!me && !permLoading && !meLoading,
     queryFn: async () => {
+      // Unidades efetivas: seleção do usuário intersectada com o escopo;
+      // sem seleção, o próprio escopo; escopo global sem seleção, todas.
+      const selecionadasNoEscopo =
+        escopo === null
+          ? selUnidades
+          : selUnidades.filter((id) => escopo.includes(id));
+      if (escopo !== null && escopo.length === 0) {
+        return { rows: [], truncado: false };
+      }
+      if (selUnidades.length > 0 && selecionadasNoEscopo.length === 0) {
+        return { rows: [], truncado: false };
+      }
+      const unidadesEfetivas =
+        selecionadasNoEscopo.length > 0 ? selecionadasNoEscopo : escopo;
+
       const pageSize = 1000;
+      const limite = 20000;
       const acc: Row[] = [];
+      let truncado = false;
       for (let from = 0; ; from += pageSize) {
         let q = supabase
           .from("profissionais")
-          .select(SELECT_COLS)
+          .select(podeSensiveis ? SELECT_BASE + SELECT_SENSIVEL : SELECT_BASE)
           .is("deleted_at", null)
           .order("nome_completo")
           .range(from, from + pageSize - 1);
         if (status !== "todos") q = q.eq("status", status as never);
-        if (selUnidades.length) q = q.in("unidade_id", selUnidades);
+        if (unidadesEfetivas && unidadesEfetivas.length > 0) {
+          q = q.in("unidade_id", unidadesEfetivas);
+        }
         if (selVinculos.length) q = q.in("vinculo_id", selVinculos);
         const { data, error } = await q;
         if (error) throw error;
         const chunk = (data ?? []) as unknown as Row[];
         acc.push(...chunk);
         if (chunk.length < pageSize) break;
-        if (acc.length >= 20000) break;
+        if (acc.length >= limite) {
+          truncado = true;
+          break;
+        }
       }
-      return acc;
+      // CPF mascarado já na chegada (matriz LGPD) e sensíveis anulados sem
+      // a trava, mesmo que algum dia o select volte a trazê-los: prévia,
+      // impressão, PDF e planilha só enxergam o valor já tratado.
+      const rows = acc.slice(0, limite).map((r) => ({
+        ...r,
+        cpf: cpfVisivel(r.cpf, nivel),
+        ...(podeSensiveis
+          ? {}
+          : {
+              rg: null,
+              pis_pasep: null,
+              cns: null,
+              data_nascimento: null,
+              telefone: null,
+              email: null,
+              endereco_completo: null,
+              banco: null,
+              agencia: null,
+              conta_corrente: null,
+            }),
+      }));
+      return { rows, truncado };
     },
   });
+  const rows = resultado?.rows;
+  const truncado = !!resultado?.truncado;
 
   const lista = useMemo<Row[]>(() => {
     const cargoMap = new Map((cargos ?? []).map((c) => [c.id, c.nome]));
@@ -357,7 +454,7 @@ function RelatorioCadastroPage() {
     toast.success("Planilha gerada.");
   }
 
-  if (permLoading) return <div className="p-6 text-muted-foreground">Carregando...</div>;
+  if (permLoading || meLoading) return <div className="p-6 text-muted-foreground">Carregando...</div>;
   if (!canView) {
     return (
       <div className="p-6">
@@ -394,6 +491,28 @@ function RelatorioCadastroPage() {
 
       <RelatoriosTabs />
 
+      {!podeSensiveis && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          RG, PIS/PASEP, CNS, nascimento, telefone, e-mail, endereço e
+          banco/agência/conta exigem permissão de dados salariais/sensíveis:
+          esses campos não aparecem e nem são buscados para o seu usuário. O
+          CPF aparece mascarado.
+        </p>
+      )}
+      {escopo !== null && escopo.length === 0 && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Seu usuário não tem unidade vinculada, por isso nenhum profissional
+          aparece neste relatório. Peça ao MASTER para vincular sua unidade.
+        </p>
+      )}
+      {truncado && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          O resultado atingiu o limite de 20.000 profissionais: pode haver mais
+          profissionais fora da lista. Refine os filtros para não trabalhar
+          com a base incompleta.
+        </p>
+      )}
+
       <div className="rounded-lg border bg-card p-4">
         <FilterBar>
           <FilterBar.Field label="Cargos (múltipla escolha)">
@@ -415,7 +534,7 @@ function RelatorioCadastroPage() {
           <FilterBar.Field label="Unidades">
             <MultiSelect
               label="Unidades"
-              options={(unidades ?? []).map((u) => ({
+              options={unidadesDoEscopo.map((u) => ({
                 id: u.id,
                 nome: u.sigla ? `${u.sigla} — ${u.nome}` : u.nome,
               }))}
@@ -467,14 +586,14 @@ function RelatorioCadastroPage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setCampos(CAMPOS.map((c) => c.id))}
+              onClick={() => setCampos(camposPermitidos.map((c) => c.id))}
             >
               Todos
             </Button>
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setCampos(CAMPOS.filter((c) => c.default).map((c) => c.id))}
+              onClick={() => setCampos(camposPermitidos.filter((c) => c.default).map((c) => c.id))}
             >
               Padrão
             </Button>
@@ -484,7 +603,7 @@ function RelatorioCadastroPage() {
           </div>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-          {CAMPOS.map((c) => (
+          {camposPermitidos.map((c) => (
             <label
               key={c.id}
               className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-muted"

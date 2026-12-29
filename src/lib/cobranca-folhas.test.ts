@@ -13,6 +13,15 @@ describe("cobrança automática das folhas por unidade", () => {
     ["diretor-b", new Set(["B"])],
   ]);
 
+  it("reconhece status legados e variações de caixa como envio concluído", () => {
+    const pendentes = unidadesQuePrecisamEnviar(["A", "B", "C"], [
+      { unidadeId: "A", status: "aprovadas" },
+      { unidadeId: "B", status: "APROVADO" },
+      { unidadeId: "C", status: "Em_Analise" },
+    ]);
+    expect(pendentes.size).toBe(0);
+  });
+
   it("não cobra ninguém se todas as unidades entregaram", () => {
     const pendentes = unidadesQuePrecisamEnviar(["A", "B"], [
       { unidadeId: "A", status: "enviada" },

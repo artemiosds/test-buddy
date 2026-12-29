@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -21,7 +20,7 @@ import { useCompetenciasLookup } from "@/hooks/use-lookups";
 
 type StatusLinha = Database["public"]["Enums"]["status_linha_frequencia"];
 
-export const Route = createFileRoute("/_authenticated/relatorios-status")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-status")({ 
   component: RelatorioStatusPage,
 });
 

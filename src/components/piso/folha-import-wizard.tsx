@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { PageHeader } from "@/components/shared/PageHeader";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -2816,20 +2817,10 @@ function Kpi({
   value: number;
   tone?: "ok" | "warn";
 }) {
-  return (
-    <div className="rounded-md border p-3">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div
-        className={`text-xl font-semibold ${
-          tone === "ok" && value > 0
-            ? "text-emerald-600 dark:text-emerald-400"
-            : tone === "warn" && value > 0
-              ? "text-amber-600 dark:text-amber-400"
-              : ""
-        }`}
-      >
-        {value}
-      </div>
-    </div>
-  );
+  const kpiTone = tone === "ok" && value > 0
+    ? "success"
+    : tone === "warn" && value > 0
+      ? "warning"
+      : "default";
+  return <KpiCard label={label} value={value.toLocaleString("pt-BR")} tone={kpiTone} />;
 }

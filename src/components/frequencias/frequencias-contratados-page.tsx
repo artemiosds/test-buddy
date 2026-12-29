@@ -1,3 +1,35 @@
+import { useConfirmedNavigation } from "@/hooks/use-confirmed-navigation";
+import { FrequencyWorkspaceNav } from "./frequency-workspace-nav";
+import { FrequencyProfessionalDossier } from "./frequency-professional-dossier";
+import { FrequencyGridState, FrequencyGridTools, FrequencyPasteReview, FrequencyPendingIndicator } from "./frequency-grid-tools";
+import { CONTRATADOS_LAUNCH_COLUMNS, FREQUENCY_FROZEN_COLUMNS, getFrequencyGridLayout } from "./frequency-grid-columns";
+import { ExclusoesCompetenciaDialog } from "./ExclusoesCompetenciaDialog";
+import { frequencyContextSearch, frequencyWorkspaceSearchSchema } from "@/lib/frequency-workspace";
+import { FrequencyContextBar } from "./frequency-context-bar";
+import { serializarPayloadSemVersao } from "@/lib/frequencia-concorrencia";
+import { calcularProgressoRetificacao, indiceProximaPendencia, linhaTemApontamento, contarLinhasComApontamento, confirmarPersistenciaAntesDoReenvio, obterMotivoApontamento } from "@/lib/frequencia-retificacao";
+import { linhaPossuiLancamentoQueEvitaAlertaDias } from "@/lib/frequencia-pre-envio";
+import { HistoricoRetificacao } from "@/components/frequencias/HistoricoRetificacao";
+import { planFrequencyPaste, applyFrequencyPaste, type PastePlan } from "@/lib/frequency-paste";
+import {
+  CAMPOS_COPIA_MES_ANTERIOR,
+  buscaCorresponde,
+  competenciaAnterior,
+  DIAS_MES_COMERCIAL,
+  planBulkLaunch,
+  planCopyPreviousMonth,
+  type AcaoAtalhoGrade,
+  type PlanoCopiaMesAnterior,
+} from "@/lib/frequency-grid-bulk";
+import {
+  BuscaShortcutHint,
+  CopyPreviousMonthDialog,
+  FrequencyBulkBar,
+  SelecaoLinhaCheckbox,
+  SelecaoVisiveisCheckbox,
+  TextoDestacado,
+  useBuscaShortcut,
+} from "./frequency-grid-bulk";
 import { dadosLotacaoExportacao } from "@/lib/lotacao-formatador";
 import { BannerReabrirFolha } from "./BannerReabrirFolha";
 import { BannerRecuperacaoContingencia } from "./BannerRecuperacaoContingencia";
@@ -11,7 +43,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { AutosaveBadge } from "@/components/frequencias/autosave-badge";
 import { useAutosaveFolha } from "@/hooks/use-autosave-folha";
-import { useBlocker, useNavigate, useSearch } from "@tanstack/react-router";
+import { useBlocker, useNavigate, useSearch, useRouterState } from "@tanstack/react-router";
 import {
   listarFolhaContratados,
   listarConsolidadoContratados,
@@ -20,7 +52,8 @@ import {
 } from "@/lib/frequencias-contratados.functions";
 import { ALL_UNITS, MSG_VISAO_CONSOLIDADA } from "@/lib/unidade-escopo";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/shared";
 import { Input } from "@/components/ui/input";
@@ -44,8 +77,8 @@ import {
   AlertOctagon,
   Ban,
   ArrowRightLeft,
-  Filter as FilterIcon,
   AlertTriangle,
+  X,
 } from "lucide-react";
 import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import { useUnitScope } from "@/hooks/use-unit-scope";
@@ -55,7 +88,6 @@ import { bloqueadoPorPrazo, emRetificacao, MSG_RETIFICACAO, MSG_PRAZO_ENCERRADO 
 import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "@/lib/edicao-folha-aprovada";
 import type { Database } from "@/integrations/supabase/types";
 import type { ItemContratado } from "@/lib/excel-folha-contratados";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useConferenciaProfissionais, mergeConferencia } from "@/hooks/use-conferencia";
 import {
   SituacaoResumo,
@@ -65,7 +97,6 @@ import {
   ProfissionalEdicaoModal,
   type SituacaoFilterValue,
 } from "@/components/shared/gerencial";
-import { UnidadeFilter } from "@/components/shared";
 
 import { LinhaAnexos } from "@/components/frequencias/linha-anexos";
 import { EnviarFolhaDialog } from "@/components/frequencias/enviar-folha-dialog";
@@ -92,33 +123,18 @@ import {
   ResumoDiasFaltasAtt,
   useSelectedErpRow,
 } from "@/components/frequencias/resumo-dias-faltas-att";
-import { MultiSelect } from "@/components/ui/multi-select";
 import { useFrequencyRealtime } from "@/lib/realtime/frequency-realtime";
 import { resolverStatusUnidadeContratados } from "@/lib/frequencia-status-unidade";
 
 type StatusFreq = Database["public"]["Enums"]["status_frequencia"];
 
 
-const MESES = [
-  "Janeiro",
-  "Fevereiro",
-  "Março",
-  "Abril",
-  "Maio",
-  "Junho",
-  "Julho",
-  "Agosto",
-  "Setembro",
-  "Outubro",
-  "Novembro",
-  "Dezembro",
-];
-
 const STATUS_SETOR_ENVIO_CONCLUIDO = ["enviada", "em_analise", "aprovada", "aprovadas", "arquivada"] as const;
 const STATUS_SETOR_ENVIO_PENDENTE = ["rascunho", "com_pendencias", "rejeitada", "devolvida"] as const;
 
 type LinhaState = {
   profissional_id: string;
+  updated_at?: string | null;
   status: StatusFreq;
   dias_trabalhados: number | string;
   dias_falta: number | string;
@@ -138,6 +154,7 @@ type LinhaState = {
 function mapLinhaPayloadContratados(l: LinhaState): any {
   return {
     profissional_id: l.profissional_id,
+    updated_at: l.updated_at ?? null,
     status: l.status,
     dias_trabalhados: l.dias_trabalhados,
     dias_falta: l.dias_falta,
@@ -152,17 +169,10 @@ function mapLinhaPayloadContratados(l: LinhaState): any {
   };
 }
 
-const CAMPOS_NUM = [
-  "dias_trabalhados",
-  "dias_falta",
-  "atestado",
-  "he_50",
-  "he_100",
-  "adn",
-  "plantoes",
-  "sobreaviso",
-  "incentivo",
-] as const;
+const CAMPOS_NUM = CONTRATADOS_LAUNCH_COLUMNS.map((column) => column.key);
+const CAMPOS_NUM_LABELS = Object.fromEntries(
+  CONTRATADOS_LAUNCH_COLUMNS.map(({ key, label }) => [key, label]),
+) as Record<(typeof CAMPOS_NUM)[number], string>;
 
 /** Formata dados bancários em uma única linha limpa, sem prefixos duplicados. */
 function formatContaBancaria(
@@ -187,13 +197,8 @@ function formatContaBancaria(
   return parts.length ? parts.join(" | ") : "—";
 }
 
-  const FROZEN: FrozenCol[] = [
-    { key: "num", label: "Nº", width: 40 },
-    { key: "matricula", label: "Matrícula", width: 96 },
-    { key: "nome", label: "Nome", width: 240 },
-    { key: "cpf", label: "CPF", width: 120 },
-  ];
-  const L = frozenLeftMap(FROZEN);
+const FROZEN: FrozenCol[] = FREQUENCY_FROZEN_COLUMNS.contratados;
+const L = frozenLeftMap(FROZEN);
 
   const validateGeneric = (v: number | string) => {
     const n = normalizarParaSoma(v);
@@ -222,7 +227,7 @@ function formatContaBancaria(
     return null;
   }
 
-const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, idx, lotacaoLabel, lotacaoFull, openDossie, updateCampo }: {
+const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, idx, lotacaoLabel, lotacaoFull, openDossie, updateCampo, digitarCampoNumerico, confirmarCampoNumerico, compact, frequenciaAprovada, linhasRevisadas, selecionado, onToggleSelecionado, destaqueBusca }: {
   it: any;
   conf: ProfConferencia;
   l: LinhaState;
@@ -232,14 +237,43 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
   lotacaoFull: string | undefined;
   openDossie: (prof: ProfConferencia) => void;
   updateCampo: (pid: string, campo: keyof LinhaState, valor: number | string) => void;
+  digitarCampoNumerico: (pid: string, campo: keyof LinhaState, valor: number | string) => void;
+  confirmarCampoNumerico: () => Promise<void>;
+  compact: boolean;
+  frequenciaAprovada: boolean;
+  linhasRevisadas: ReadonlySet<string>;
+  selecionado: boolean;
+  onToggleSelecionado: (id: string) => void;
+  destaqueBusca: string;
 }) {
   const p = it.profissional;
+                const statusLinhaOriginal = String(it.linha?.status ?? it.linha?.status_linha ?? l.status ?? "pendente");
+                const folhaAprovada = frequenciaAprovada || statusAprovado((it.linha as any)?.frequencia_status);
+                const statusLinha = statusAprovado(statusLinhaOriginal) || folhaAprovada ? "aprovada" : statusLinhaOriginal;
+                const apontada = !folhaAprovada && !statusAprovado(statusLinhaOriginal) && linhaTemApontamento(it.linha);
+                const revisada = apontada && linhasRevisadas.has(p.id);
+                const motivoApontamento = apontada ? obterMotivoApontamento(it.linha) ?? "" : "";
                 const situ = derivarSituacao(conf);
                 const overrideSituacao = overrideSituacaoFolha(conf);
                 const semConta = !p.banco && !p.agencia && !p.conta_corrente;
                 const semContaConf = !conf.banco && !conf.agencia && !conf.conta_corrente;
                 return (
-                  <tr data-row-id={p.id} data-situacao={situ}>
+                  <tr
+                    data-row-id={p.id}
+                    data-dirty={l._dirty ? "true" : undefined}
+                    data-situacao={situ}
+                    data-apontamento={apontada ? "true" : undefined}
+                    data-revisada={revisada ? "true" : undefined}
+                    data-status-linha={apontada ? statusLinha : undefined}
+                    data-selecionado={selecionado ? "true" : undefined}
+                    className={selecionado && !apontada
+                      ? "bg-primary/[0.06]"
+                      : apontada
+                      ? statusLinha === "rejeitada"
+                        ? "border-l-2 border-l-rose-500/55 bg-rose-500/[0.045] dark:bg-rose-500/[0.055]"
+                        : "border-l-2 border-l-amber-500/55 bg-amber-500/[0.045] dark:bg-amber-500/[0.055]"
+                      : undefined}
+                  >
                     <td
                       className="erp-sticky text-center text-muted-foreground font-mono tabular-nums"
                       style={{ width: 40, left: L.num }}
@@ -250,28 +284,36 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                       className="erp-sticky text-center font-mono"
                       style={{ width: 96, left: L.matricula }}
                     >
-                      {p.matricula ?? "—"}
+                      <TextoDestacado texto={p.matricula ?? "—"} termo={destaqueBusca} />
                     </td>
                     <td
-                      className="erp-sticky font-medium text-slate-900"
+                      className={`erp-sticky erp-sticky-primary ${compact ? "erp-sticky-last" : ""} font-medium text-slate-900`}
                       style={{ width: 240, left: L.nome }}
                     >
                       <div className="flex items-center gap-1.5">
+                        <SelecaoLinhaCheckbox
+                          nome={p.nome ?? "profissional"}
+                          selecionado={selecionado}
+                          disabled={ro}
+                          onToggle={() => onToggleSelecionado(p.id)}
+                        />
                         <IconeSituacao situ={situ} />
                         <div className="min-w-0 flex-1 truncate">
-                          <ProfissionalNomeCell prof={conf} onOpenDossie={openDossie} />
+                          <ProfissionalNomeCell prof={conf} onOpenDossie={openDossie} showAlerts={false} destaqueBusca={destaqueBusca} />
                         </div>
                       </div>
+                      <FrequencyPendingIndicator pending={!!l._dirty} />
                     </td>
-                    <td
+{!compact && (<>                    <td
                       className="erp-sticky erp-sticky-last text-center text-muted-foreground font-mono"
                       style={{ width: 120, left: L.cpf }}
                     >
-                      {p.cpf ?? "—"}
+                      <TextoDestacado texto={p.cpf ?? "—"} termo={destaqueBusca} />
                     </td>
-                    <td
-                      className="text-slate-700 truncate"
-                      style={{ maxWidth: 200 }}
+</>)}
+                    {!compact && (<>                    <td
+                      className="truncate text-xs leading-5 text-slate-700"
+                      style={{ maxWidth: 160 }}
                       title={p.cargo ?? undefined}
                     >
                       {p.cargo ?? "—"}
@@ -280,14 +322,15 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                       const lot = { label: lotacaoLabel, full: lotacaoFull };
                       return (
                         <td
-                          className="text-slate-700 truncate"
-                          style={{ maxWidth: 200 }}
+                          className="truncate text-xs leading-5 text-slate-700"
+                          style={{ maxWidth: 160 }}
                           title={lot?.full ?? undefined}
                         >
                           {lot?.label ?? "—"}
                         </td>
                       );
                     })()}
+</>)}
                     {CAMPOS_NUM.map((c) => {
                       const isDias = c === "dias_trabalhados";
                       const isFalta = c === "dias_falta";
@@ -300,8 +343,9 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                               readOnly
                               disabled
                               value={overrideSituacao}
+                              aria-label={`Situação funcional de ${p.nome ?? "profissional"}`}
                               title={overrideSituacao}
-                              className="w-full truncate rounded border border-slate-200 bg-slate-100 px-1 text-center text-[10px] font-semibold text-slate-600"
+                              className="min-h-9 w-full truncate rounded border border-slate-200 bg-slate-100 px-1 text-center text-xs font-semibold text-slate-600"
                             />
                           </td>
                         );
@@ -311,8 +355,10 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                           <NumberCell
                             rowId={p.id}
                             colKey={c}
+                            ariaLabel={`${CAMPOS_NUM_LABELS[c]} de ${p.nome ?? "profissional"}`}
                             value={(l as any)[c] ?? ""}
                             disabled={ro}
+                            inputMode="decimal"
                             decimals={0}
                             validate={
                               isDias
@@ -323,12 +369,15 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                                     ? validateHoras
                                     : validateGeneric
                             }
-                            onChange={(v) => updateCampo(p.id, c, v)}
+                            onInput={(v) => digitarCampoNumerico(p.id, c, v)}
+                            onChange={async () => {
+                              await confirmarCampoNumerico();
+                            }}
                           />
                         </td>
                       );
                     })}
-                    <td
+{!compact && (<>                    <td
                       className={cn(
                         "whitespace-nowrap text-[12px]",
                         semContaConf ? "text-destructive" : "text-slate-700",
@@ -346,23 +395,45 @@ const LinhaContratadoRow = memo(function LinhaContratadoRow({ it, conf, l, ro, i
                     <td className="text-center">
                       <TextCell
                         rowId={p.id}
+                        ariaLabel={`Observações de ${p.nome ?? "profissional"}`}
                         value={l.observacoes ?? ""}
                         disabled={ro}
                         onChange={(v) => updateCampo(p.id, "observacoes", v)}
                         placeholder="—"
                       />
                     </td>
+</>)}
                     <td className="text-center">
-                      <StatusBadge domain="frequencia" value={l.status ?? "rascunho"} />
+                      <div className="flex min-w-24 flex-col items-center gap-1">
+                        <StatusBadge domain="frequencia" value={statusLinha || "rascunho"} />
+                        {apontada && (
+                          <span className={revisada
+                            ? "rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-1.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                            : statusLinha === "rejeitada"
+                              ? "rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 py-0.5 text-xs font-medium text-rose-700 dark:text-rose-300"
+                              : "rounded-md border border-amber-500/20 bg-amber-500/[0.08] px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"}>
+                            {revisada ? "Revisada" : "Pendente de ajuste"}
+                          </span>
+                        )}
+                        {motivoApontamento && (
+                          <p className="max-w-72 whitespace-pre-wrap text-left text-xs leading-relaxed text-foreground/80" title={motivoApontamento}>
+                            {motivoApontamento}
+                          </p>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
 });
 
-export function FrequenciasContratadosPage() {
+export function FrequenciasContratadosPage({ contextManaged = false, showWorkspaceNav = true }: {
+  contextManaged?: boolean;
+  showWorkspaceNav?: boolean;
+} = {}) {
   const qc = useQueryClient();
-  const search = useSearch({ from: "/_authenticated/frequencia/contratados" });
-  const navigate = useNavigate({ from: "/frequencia/contratados" });
+  const search = frequencyWorkspaceSearchSchema.parse(useSearch({ strict: false }));
+  const navigate = useNavigate();
+  const sheetPath = useRouterState({ select: state => state.location.pathname === "/frequencia/contratados" ? "/frequencia/contratados" as const : "/frequencias" as const });
   const [enviarAberto, setEnviarAberto] = useState(false);
   const { has } = usePermissions();
   const { data: me } = useCurrentUser();
@@ -381,18 +452,40 @@ export function FrequenciasContratadosPage() {
 
 
 
+  const [compact, setCompact] = useState(false);
+  const [pdfCompacto, setPdfCompacto] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [pastePlan, setPastePlan] = useState<PastePlan | null>(null);
+  const [selecionados, setSelecionados] = useState<ReadonlySet<string>>(() => new Set());
+  const [copyPlan, setCopyPlan] = useState<PlanoCopiaMesAnterior | null>(null);
+  const [copiandoMesAnterior, setCopiandoMesAnterior] = useState(false);
+  const toggleSelecionado = useCallback((id: string) => {
+    setSelecionados((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
   const [busca, setBusca] = useState("");
+  const limparBusca = useCallback(() => setBusca(""), []);
+  useBuscaShortcut("busca-contratados-grade", limparBusca);
   const [cargoFilter, setCargoFilter] = useState<string>("todos");
   const [funcaoFilter, setFuncaoFilter] = useState<string>("todos");
   const [setorFilter, setSetorFilter] = useState<string[]>(
-    search.setorId ? [search.setorId] : [],
+    search.setores ?? (search.setorId ? [search.setorId] : []),
   );
+  // SEM SETOR e filtro de visualizacao sobre a folha geral: nao muda a folha,
+  // o salvamento nem o envio (continuam valendo para a unidade inteira).
+  const [semSetorOnly, setSemSetorOnly] = useState(false);
   const [situacaoFilter, setSituacaoFilter] = useState<SituacaoFilterValue>("todas");
   const [pendFilter, setPendFilter] = useState<
     "todos" | "sem_conta" | "sem_cargo" | "sem_lotacao" | "sem_matricula" | "sem_cpf"
   >("todos");
   const [dossieProf, setDossieProf] = useState<ProfConferencia | null>(null);
   const [dossieOpen, setDossieOpen] = useState(false);
+  const [dossieHistoricoOpen, setDossieHistoricoOpen] = useState(false);
+  useEffect(() => setDossieHistoricoOpen(false), [dossieProf?.id]);
 
   const { data: cargosOpts } = useQuery({
     queryKey: ["cargos-filter"],
@@ -477,29 +570,73 @@ export function FrequenciasContratadosPage() {
     },
   });
 
+  const setoresDaUrl = search.setores?.join(",") ?? search.setorId ?? "";
+
   // Preserva somente setores ativos da unidade corrente; limpa também IDs órfãos da URL.
   useEffect(() => {
     if (!unidadeId || isGlobalView || !setoresOpts) return;
     const idsValidos = new Set(setoresOpts.map((s: any) => String(s.id)));
-    const setorDaUrlValido = !!search.setorId
-      && search.unidadeId === unidadeId
-      && idsValidos.has(search.setorId);
+    const setoresRecebidos = setoresDaUrl ? setoresDaUrl.split(",") : [];
+    const setoresValidos = search.unidadeId === unidadeId ? setoresRecebidos.filter(id => idsValidos.has(id)) : [];
     setSetorFilter((atual) => {
-      const desejados = search.setorId && search.unidadeId === unidadeId
-        ? (setorDaUrlValido ? [search.setorId] : [])
-        : atual.filter((id) => idsValidos.has(id));
-      return atual.length === desejados.length && atual.every((id, ix) => id === desejados[ix])
-        ? atual : desejados;
+      const desejados = setoresRecebidos.length && search.unidadeId === unidadeId
+        ? setoresValidos : atual.filter(id => idsValidos.has(id));
+      return atual.length === desejados.length && atual.every((id, ix) => id === desejados[ix]) ? atual : desejados;
     });
-    if (search.setorId && !setorDaUrlValido) {
-      void navigate({ search: (prev) => ({ ...prev, setorId: undefined }), replace: true });
+    if (setoresRecebidos.length && (search.unidadeId !== unidadeId || setoresValidos.length !== setoresRecebidos.length)) {
+      void navigate({ to: sheetPath, search: { ...search, setorId: undefined, setores: setoresValidos }, replace: true });
     }
-  }, [unidadeId, isGlobalView, setoresOpts, search.setorId, search.unidadeId, navigate]);
+  }, [unidadeId, isGlobalView, setoresOpts, setoresDaUrl, search.unidadeId, sheetPath, navigate]);
 
   const setorFilterValido = useMemo(
     () => setorFilter.filter((id) => setoresOpts?.some((s: any) => String(s.id) === id)),
     [setorFilter, setoresOpts],
   );
+
+  const filtroSetorAtivo =
+    setorFilterValido.length > 0 && setorFilterValido.length !== (setoresOpts?.length ?? 0);
+
+  // Contagem de profissionais por setor (e sem setor) para os seletores e
+  // para o aviso de lotacao: mesma tabela e mesma regra de vinculo da
+  // consulta anterior, somente leitura.
+  const { data: contagemProfissionais, isSuccess: consultaSemSetorConcluida, isPlaceholderData: contagemAnterior } = useQuery({
+    queryKey: ["frequencias-contagem-profissionais-setor", "contratados", unidadeId],
+    placeholderData: (anterior) => anterior,
+    enabled: !!unidadeId && !isGlobalView,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("profissionais")
+        .select("id, setor_id, vinculos!inner(natureza, nome)")
+        .eq("unidade_id", unidadeId)
+        .is("deleted_at", null)
+        .not("status", "in", "(inativo)");
+      if (error) throw error;
+
+      const porSetor = new Map<string, number>();
+      let semSetor = 0;
+      let total = 0;
+      for (const profissional of (data ?? []) as any[]) {
+        const natureza = String(profissional.vinculos?.natureza ?? "").toLowerCase();
+        const nomeVinculo = String(profissional.vinculos?.nome ?? "").toLowerCase();
+        const terceirizado = natureza.includes("terceir") || nomeVinculo.includes("terceir");
+        const estatutario = natureza.includes("estatut") || natureza.includes("efetiv")
+          || nomeVinculo.includes("efetiv") || nomeVinculo.includes("estatut");
+        const comissionado = natureza.includes("comission") || nomeVinculo.includes("comission");
+        const pertence = !terceirizado && !estatutario && !comissionado;
+        if (!pertence) continue;
+        total += 1;
+        if (profissional.setor_id) {
+          const setorId = String(profissional.setor_id);
+          porSetor.set(setorId, (porSetor.get(setorId) ?? 0) + 1);
+        } else {
+          semSetor += 1;
+        }
+      }
+      return { porSetor, semSetor, total };
+    },
+  });
+  const profissionaisSemSetor = contagemProfissionais?.semSetor ?? 0;
 
   // Competências
   const { data: competencias } = useQuery({
@@ -572,7 +709,7 @@ export function FrequenciasContratadosPage() {
   // Folha
   const carregar = useServerFn(listarFolhaContratados);
   const carregarConsolidado = useServerFn(listarConsolidadoContratados);
-  const { data: folha, isFetching } = useQuery({
+  const { data: folha, isFetching, isPlaceholderData: folhaAnterior, isError: folhaComErro, refetch: recarregarFolha } = useQuery({
     queryKey: isGlobalView
       ? ["folha-contratados-consolidado", competenciaId]
       : ["folha-contratados", competenciaId, unidadeId, (setorFilterValido.length > 0 && setorFilterValido.length !== (setoresOpts?.length ?? 0)) ? setorFilterValido : "all"],
@@ -581,7 +718,13 @@ export function FrequenciasContratadosPage() {
       isGlobalView
         ? carregarConsolidado({ data: { competencia_id: competenciaId } })
         : carregar({ data: { competencia_id: competenciaId, unidade_id: unidadeId, setor_id: (setorFilterValido.length > 0 && setorFilterValido.length !== (setoresOpts?.length ?? 0)) ? setorFilterValido : undefined } }),
+    // Troca de unidade/competência/setor: mantém a leitura anterior
+    // rotulada como "atualizando" (edição pausada via canEdit) em vez
+    // de zerar a grade e os contadores até a nova folha chegar.
+    placeholderData: (anterior) => anterior,
   });
+  const carregandoContexto =
+    !folhaComErro && (folhaAnterior || (!folha && !!competenciaId));
 
   const escopoResumo = useMemo(() => {
     const filtroParcial =
@@ -662,52 +805,56 @@ export function FrequenciasContratadosPage() {
     return "rascunho";
   }, [folha, summary]);
 
-  // Carrega última justificativa se devolvida
-  const { data: ultimaAcao } = useQuery({
-    queryKey: [
-      "frequencia-ultima-acao",
-      competenciaId,
-      unidadeId,
-      "contratados",
-      escopoResumo.modo,
-      escopoResumo.setorId ?? "sem-setor",
-    ],
-    enabled:
-      !!competenciaId && !!unidadeId && !isGlobalView && folhaStatusUnificado === "devolvida",
-    queryFn: async () => {
-      let freqQuery = supabase
-        .from("frequencias")
-        .select("id, competencia_unidades!inner(competencia_id, unidade_id)")
-        .eq("tipo", "contratados")
-        .eq("competencia_unidades.competencia_id", competenciaId)
-        .eq("competencia_unidades.unidade_id", unidadeId);
 
-      if (escopoResumo.modo === "setor" && escopoResumo.setorId) {
-        freqQuery = freqQuery.eq("setor_id", escopoResumo.setorId);
-      } else {
-        freqQuery = freqQuery.is("setor_id", null);
-      }
-
-      const { data: res } = await freqQuery.maybeSingle();
-
-      if (!res?.id) return null;
-
-      const { data } = await supabase
-        .from("frequencia_aprovacoes")
-        .select("observacoes, executado_por, created_at")
-        .eq("frequencia_id", res.id)
-        .eq("status_novo", "devolvida")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      return data;
-    },
-  });
 
   // Estado local editável
   const [linhas, setLinhas] = useState<Record<string, LinhaState>>({});
+  const [linhasRevisadas, setLinhasRevisadas] = useState<Set<string>>(() => new Set());
+  const [pendenciaAtualId, setPendenciaAtualId] = useState<string | null>(null);
+  const idsApontadosRef = useRef<Set<string>>(new Set());
+  const idsApontadosFolha = useMemo(
+    () => (folha ?? []).filter((item: any) => !statusAprovado(folhaStatusUnificado) && !statusAprovado(item.linha?.frequencia_status) && !statusAprovado(item.linha?.status ?? item.linha?.status_linha ?? "pendente") && linhaTemApontamento(item.linha)).map((item: any) => item.profissional.id as string),
+    [folha, folhaStatusUnificado],
+  );
+  idsApontadosRef.current = new Set(idsApontadosFolha);
+  const progressoRetificacao = useMemo(
+    () => calcularProgressoRetificacao(idsApontadosFolha, linhasRevisadas),
+    [idsApontadosFolha, linhasRevisadas],
+  );
+  const [linhasResetNonce, setLinhasResetNonce] = useState(0);
+  const linhasRef = useRef<Record<string, LinhaState>>({});
+  linhasRef.current = linhas;
+
+  const setoresDoEscopo = setorFilterValido.length > 0 && setorFilterValido.length !== (setoresOpts?.length ?? 0)
+    ? [...setorFilterValido].sort()
+    : [];
+  const linhasScopeKey = JSON.stringify([competenciaId, unidadeId, setoresDoEscopo]);
+  const lastLinhasScopeRef = useRef(linhasScopeKey);
   useEffect(() => {
-    if (!folha) return;
+    if (lastLinhasScopeRef.current !== linhasScopeKey) {
+      lastLinhasScopeRef.current = linhasScopeKey;
+      // Sem edição pendente, as linhas anteriores ficam só para exibição
+      // rotulada durante a troca (canEdit bloqueia edição/autosave e a
+      // nova folha as substitui). Com _dirty, mantém a limpeza anterior:
+      // nada digitado no contexto antigo pode vazar para o novo.
+      if (Object.values(linhasRef.current).some((linha) => linha._dirty)) {
+        linhasRef.current = {};
+        setLinhas({});
+      }
+    }
+  }, [linhasScopeKey]);
+  const revisaoScopeKey = JSON.stringify([linhasScopeKey, null]);
+  const lastRevisaoScopeRef = useRef(revisaoScopeKey);
+  useEffect(() => {
+    if (lastRevisaoScopeRef.current !== revisaoScopeKey) {
+      lastRevisaoScopeRef.current = revisaoScopeKey;
+      setLinhasRevisadas(new Set());
+      setPendenciaAtualId(null);
+    }
+  }, [revisaoScopeKey]);
+
+  useEffect(() => {
+    if (!folha || isFetching) return;
     setLinhas((prev) => {
       const next: Record<string, LinhaState> = {};
       for (const item of folha) {
@@ -720,6 +867,7 @@ export function FrequenciasContratadosPage() {
         }
         next[item.profissional.id] = {
           profissional_id: item.profissional.id,
+          updated_at: l?.updated_at ?? null,
           status: (l?.status as StatusFreq) ?? "rascunho",
           _persistida: !!l,
           dias_trabalhados: String(l?.dias_trabalhados ?? "0"),
@@ -736,7 +884,7 @@ export function FrequenciasContratadosPage() {
       }
       return next;
     });
-  }, [folha]);
+  }, [folha, isFetching, linhasScopeKey, linhasResetNonce]);
 
   const consolidacaoSetorial = useMemo(() => {
     const total = (setoresOpts ?? []).length;
@@ -803,6 +951,7 @@ export function FrequenciasContratadosPage() {
     String(folhaStatusUnificado ?? "").toLowerCase(),
   );
   const canEdit =
+    !folhaAnterior &&
     !isGlobalView &&
     !prazoBloqueado &&
     !compFechada &&
@@ -834,9 +983,6 @@ export function FrequenciasContratadosPage() {
     [setorFilter, setoresOpts],
   );
 
-  const linhasRef = useRef<Record<string, LinhaState>>({});
-  linhasRef.current = linhas;
-
   const canEditRef = useRef(canEdit);
   canEditRef.current = canEdit;
 
@@ -847,8 +993,36 @@ export function FrequenciasContratadosPage() {
 
     const list = pendentes.map(mapLinhaPayloadContratados);
     const snapshot = new Map<string, string>(
-      list.map((p: any) => [p.profissional_id as string, JSON.stringify(p)]),
+      list.map((p) => [p.profissional_id, serializarPayloadSemVersao(p)]),
     );
+    const versoesAtualizadas = new Map<string, string>();
+    const registrarVersoes = (versoes: Array<{ profissional_id: string; updated_at: string }> | undefined) => {
+      for (const versao of versoes ?? []) versoesAtualizadas.set(versao.profissional_id, versao.updated_at);
+    };
+    const aplicarVersoesAtualizadas = (confirmarSnapshot = false) => {
+      if (!versoesAtualizadas.size) return;
+      const next = { ...linhasRef.current };
+      const revisadasConfirmadas: string[] = [];
+      for (const [pid, updatedAt] of versoesAtualizadas) {
+        const atual = next[pid];
+        if (!atual) continue;
+        const serialAtual = serializarPayloadSemVersao(mapLinhaPayloadContratados(atual));
+        const snapshotConfirmado = confirmarSnapshot && serialAtual === snapshot.get(pid);
+        next[pid] = snapshotConfirmado
+          ? { ...atual, updated_at: updatedAt, _dirty: false }
+          : { ...atual, updated_at: updatedAt };
+        if (snapshotConfirmado && idsApontadosRef.current.has(pid)) revisadasConfirmadas.push(pid);
+      }
+      linhasRef.current = next;
+      setLinhas(next);
+      if (revisadasConfirmadas.length) {
+        setLinhasRevisadas((prev) => {
+          const novas = new Set(prev);
+          revisadasConfirmadas.forEach((id) => novas.add(id));
+          return novas;
+        });
+      }
+    };
 
     let processadas = 0;
     if (retificacaoLiberada || (setorFilter.length > 1 && setorFilter.length !== (setoresOpts?.length ?? 0))) {
@@ -875,8 +1049,13 @@ export function FrequenciasContratadosPage() {
             linhas: linhasLote,
           },
         });
-        if (!result?.ok || result.processadas !== linhasLote.length) return false;
+        registrarVersoes(result?.versoes);
+        if (!result?.ok || result.processadas !== linhasLote.length || (result?.versoes?.length ?? 0) !== linhasLote.length) {
+          aplicarVersoesAtualizadas();
+          return false;
+        }
         processadas += result.processadas;
+        aplicarVersoesAtualizadas();
       }
     } else {
       const result = await salvarFn({
@@ -887,23 +1066,22 @@ export function FrequenciasContratadosPage() {
           linhas: list,
         },
       });
-      if (!result?.ok || result.processadas !== list.length) return false;
-      processadas = result.processadas;
-    }
-    if (processadas !== list.length) return false;
-
-    // Limpa o "sujo" apenas das linhas cujo conteúdo não mudou durante o envio.
-    setLinhas((prev) => {
-      const next: Record<string, LinhaState> = { ...prev };
-      for (const [pid, serial] of snapshot) {
-        const atual = next[pid];
-        if (!atual) continue;
-        if (JSON.stringify(mapLinhaPayloadContratados(atual)) === serial) {
-          next[pid] = { ...atual, _dirty: false };
-        }
+      registrarVersoes(result?.versoes);
+      if (!result?.ok || result.processadas !== list.length || (result?.versoes?.length ?? 0) !== list.length) {
+        aplicarVersoesAtualizadas();
+        return false;
       }
-      return next;
-    });
+      processadas = result.processadas;
+      aplicarVersoesAtualizadas();
+    }
+    if (processadas !== list.length) {
+      aplicarVersoesAtualizadas();
+      return false;
+    }
+
+    // Atualiza versões confirmadas e só limpa _dirty se o conteúdo ainda for
+    // igual ao snapshot enviado; edições posteriores permanecem na fila.
+    aplicarVersoesAtualizadas(true);
 
     // A resposta bem-sucedida de salvarFn confirma a gravação das linhas no banco.
     // Atualizar os caches ativos em segundo plano evita segurar o indicador "Salvo"
@@ -942,7 +1120,8 @@ export function FrequenciasContratadosPage() {
     contexto: { usuarioId: me?.id ?? "", tipo: "contratados", competenciaId, unidadeId,
       setores: setorFilter.length === (setoresOpts?.length ?? 0) ? [] : setorFilter },
     enabled: canEdit,
-    ready: !!folha && !isFetching && !isGlobalView,
+    ready: !!folha && !folhaAnterior && !isFetching && !isGlobalView,
+    checkpointEnabled: !!folha && !folhaAnterior && !isGlobalView,
     linhas,
     editavel: (id) => {
       const item = folha?.find(it => it.profissional.id === id);
@@ -994,25 +1173,49 @@ export function FrequenciasContratadosPage() {
       );
       if (sairMesmoAssim) {
         autosaveRef.current.discardPending();
+        linhasRef.current = {};
+        setLinhas({});
+        setLinhasResetNonce((nonce) => nonce + 1);
         aplicar();
       }
     },
     [temAlteracoesPendentes],
   );
 
-  const updateCampo = useCallback((pid: string, campo: keyof LinhaState, valor: number | string) => {
-    const cur = linhasRef.current[pid];
-    if (!cur) return;
-    const next = { ...linhasRef.current, [pid]: { ...cur, [campo]: valor, _dirty: true } };
-    contingencia.checkpoint(linhasRef.current, next);
-    linhasRef.current = next;
-    setLinhas(next);
+  const atualizarCampoLocal = useCallback(
+    (pid: string, campo: keyof LinhaState, valor: number | string) => {
+      const cur = linhasRef.current[pid];
+      if (!cur) return;
+      const next = { ...linhasRef.current, [pid]: { ...cur, [campo]: valor, _dirty: true } };
+      contingencia.checkpoint(linhasRef.current, next);
+      linhasRef.current = next;
+      setLinhas(next);
+    },
+    [contingencia.checkpoint],
+  );
 
-    // Autosalve: campos numéricos chegam aqui no onBlur (grava na hora);
-    // texto livre usa debounce enquanto o usuário digita.
-    if (campo === "observacoes") autosaveRef.current.schedule();
-    else void autosaveRef.current.saveNow();
-  }, [contingencia.checkpoint]);
+  const updateCampo = useCallback(
+    (pid: string, campo: keyof LinhaState, valor: number | string) => {
+      atualizarCampoLocal(pid, campo, valor);
+      if (campo === "observacoes") autosaveRef.current.schedule();
+      else void autosaveRef.current.saveNow();
+    },
+    [atualizarCampoLocal],
+  );
+
+  const digitarCampoNumerico = useCallback(
+    (pid: string, campo: keyof LinhaState, valor: number | string) => {
+      atualizarCampoLocal(pid, campo, valor);
+      // Reinicia o debounce de 300 ms em cada entrada, sem criar gravações paralelas.
+      autosaveRef.current.schedule();
+    },
+    [atualizarCampoLocal],
+  );
+
+  const confirmarCampoNumerico = useCallback(async () => {
+    // Ao perder o foco, confirma o snapshot já agendado na fila serial.
+    await autosaveRef.current.flush();
+  }, []);
 
   const mSalvar = useMutation({
     mutationFn: async () => {
@@ -1045,12 +1248,11 @@ export function FrequenciasContratadosPage() {
     mutationFn: async () => {
       if (offlineGuard()) throw new Error("Offline");
 
-      if (temAlteracoesPendentes()) {
-        const ok = await autosaveRef.current.flush();
-        if (!ok) {
-          throw new Error("Existem alterações que ainda não foram confirmadas. A folha não foi enviada.");
-        }
-      }
+      await confirmarPersistenciaAntesDoReenvio(
+        () => temAlteracoesPendentes() || autosaveRef.current.hasPending(),
+        () => autosaveRef.current.flush(),
+        () => autosaveRef.current.hasPending(),
+      );
 
       const sId = (setorFilter.length > 0 && setorFilter.length !== (setoresOpts?.length ?? 0))
         ? setorFilter[0]
@@ -1058,11 +1260,29 @@ export function FrequenciasContratadosPage() {
       return enviarFn({ data: { competencia_id: competenciaId, unidade_id: unidadeId, setor_id: sId } });
     },
     onSuccess: (r: any) => {
-      toast.success(`Enviado para aprovação (${r?.enviadas ?? 0} linhas).`);
+      const profissionais = Number(r?.enviadas ?? 0);
+      const folhas = Number(r?.frequencias ?? 1);
+      const setores = Number(r?.setores ?? 0);
+      const mensagemEnvio = r?.consolidado
+        ? `Envio da unidade concluído: ${profissionais} profissionais${setores ? ` em ${setores} setores` : ""} · ${folhas} folha(s).`
+        : `Enviado para aprovação: ${profissionais} profissionais · ${folhas} folha(s).`;
+      toast.success(mensagemEnvio);
       setEnviarAberto(false);
+      setLinhasRevisadas(new Set());
+      setPendenciaAtualId(null);
       qc.invalidateQueries({ queryKey: ["folha-contratados", competenciaId, unidadeId] });
       qc.invalidateQueries({ queryKey: ["frequencia-resumo", competenciaId, unidadeId, "contratados"] });
       qc.invalidateQueries({ queryKey: ["frequencias-setores-status", "contratados", competenciaId, unidadeId] });
+      qc.invalidateQueries({ queryKey: ["central-comando"] });
+      qc.invalidateQueries({ queryKey: ["competencias-progresso-entregas"] });
+      qc.invalidateQueries({ queryKey: ["frequencias"] });
+      qc.invalidateQueries({ queryKey: ["competencia-unidades-freq"] });
+      qc.invalidateQueries({ queryKey: ["aprovacoes-list"] });
+      qc.invalidateQueries({ queryKey: ["frequencia"] });
+      qc.invalidateQueries({ queryKey: ["linhas-retificacao-efetivos"] });
+      qc.invalidateQueries({ queryKey: ["linhas-retificacao-contratados"] });
+      qc.invalidateQueries({ queryKey: ["frequencia-justificativas-retificacao"] });
+      qc.invalidateQueries({ queryKey: ["frequencia-historico-retificacao"] });
     },
     onError: (e: any) => toast.error(e?.message ?? "Falha ao enviar."),
   });
@@ -1071,7 +1291,7 @@ export function FrequenciasContratadosPage() {
   
   const folhaAprovada = folhaStatusUnificado === "aprovada";
   const podeEnviar = useMemo(() => {
-    if (isGlobalView || !folha?.length || prazoBloqueado || compFechada || folhaSomenteLeitura) return false;
+    if (folhaAnterior || isGlobalView || !folha?.length || prazoBloqueado || compFechada || folhaSomenteLeitura) return false;
     if (!(isDiretor || isMaster || perfilCodigo === "GESTOR") || !has("frequencia.enviar")) return false;
     if (consolidacaoSetorial.parcialInvalida) return false;
     if (retificacaoLiberada) return true;
@@ -1082,7 +1302,7 @@ export function FrequenciasContratadosPage() {
     return folha.some((it: any) =>
       !it.linha || ["rascunho", "com_pendencias", "devolvida", "rejeitada"].includes(String(it.linha.status ?? "").toLowerCase())
     );
-  }, [folha, folhaStatusUnificado, isGlobalView, prazoBloqueado, consolidacaoSetorial, isDiretor, isMaster, perfilCodigo, compFechada, folhaSomenteLeitura, retificacaoLiberada]);
+  }, [folha, folhaAnterior, folhaStatusUnificado, isGlobalView, prazoBloqueado, consolidacaoSetorial, isDiretor, isMaster, perfilCodigo, compFechada, folhaSomenteLeitura, retificacaoLiberada]);
 
   const unidadeNomeExport = isGlobalView
     ? "TODAS AS UNIDADES"
@@ -1150,6 +1370,7 @@ export function FrequenciasContratadosPage() {
     try {
       const { gerarFolhaContratadosOficial } = await import("@/lib/pdf-folha-contratados-oficial");
       await gerarFolhaContratadosOficial({
+        compacto: pdfCompacto,
         competencia: { mes: compSel.mes as number, ano: compSel.ano as number },
         unidadeNome: unidadeNomeExport,
         itens: mapExportItens(),
@@ -1227,11 +1448,11 @@ export function FrequenciasContratadosPage() {
 
   const filtradas = useMemo(() => {
     if (!folha) return [];
-    const q = busca.trim().toLowerCase();
     return folha.filter((it: any) => {
       const p = it.profissional;
       if (cargoFilter !== "todos" && p.cargo_id !== cargoFilter) return false;
       if (funcaoFilter !== "todos" && p.funcao_id !== funcaoFilter) return false;
+      if (semSetorOnly && p.setor_id) return false;
       if (setorFilter.length > 0 && setorFilter.length !== (setoresOpts?.length ?? 0) && !setorFilter.includes(p.setor_id || "")) return false;
       if (pendFilter !== "todos") {
         const semConta = !p.banco || !p.agencia || !p.conta_corrente;
@@ -1241,15 +1462,10 @@ export function FrequenciasContratadosPage() {
         if (pendFilter === "sem_matricula" && p.matricula) return false;
         if (pendFilter === "sem_cpf" && p.cpf) return false;
       }
-      if (!q) return true;
-      return (
-        p.nome.toLowerCase().includes(q) ||
-        (p.matricula ?? "").toLowerCase().includes(q) ||
-        (p.cpf ?? "").toLowerCase().includes(q) ||
-        (p.cargo ?? "").toLowerCase().includes(q)
-      );
+      // Busca por nome/matrícula/CPF/cargo sem diferenciar acento nem caixa.
+      return buscaCorresponde(busca, p.nome, p.matricula, p.cpf, p.cargo);
     });
-  }, [folha, busca, cargoFilter, funcaoFilter, setorFilter, pendFilter]);
+  }, [folha, busca, cargoFilter, funcaoFilter, setorFilter, pendFilter, semSetorOnly]);
 
   const idsPagina = useMemo(
     () => filtradas.map((it: any) => it.profissional.id as string),
@@ -1291,12 +1507,6 @@ export function FrequenciasContratadosPage() {
       if (valor == null || String(valor).trim() === "") return true;
       return Number(String(valor).trim().replace(",", ".")) === 0;
     };
-    const temLancamento = (valor: unknown) => {
-      if (valor == null || String(valor).trim() === "") return false;
-      const numero = Number(String(valor).trim().replace(",", "."));
-      return Number.isFinite(numero) && numero > 0;
-    };
-
     return ((folha ?? []) as any[]).flatMap((item: any) => {
       const profissional = item.profissional;
       const linha = linhas[profissional.id] ?? item.linha ?? {};
@@ -1307,8 +1517,7 @@ export function FrequenciasContratadosPage() {
       } as ProfConferencia, confMap));
       if (
         !diasZeradosOuVazios(linha.dias_trabalhados) ||
-        temLancamento(linha.atestado) ||
-        temLancamento(linha.dias_falta) ||
+        linhaPossuiLancamentoQueEvitaAlertaDias(linha) ||
         situacao !== "ativo"
       ) {
         return [];
@@ -1322,13 +1531,36 @@ export function FrequenciasContratadosPage() {
     });
   }, [folha, linhas, confMap]);
 
+  // Conferência pré-envio (fase 2): linhas atuais da folha, somente leitura.
+  const linhasConferenciaPreEnvio = useMemo(
+    () => ((folha ?? []) as any[]).map((item: any) => ({
+      id: item.profissional.id,
+      nome: item.profissional.nome ?? "Profissional sem nome",
+      cargo: item.profissional.cargo ?? undefined,
+      setor: item.profissional.setor ?? undefined,
+      valores: (linhas[item.profissional.id] ?? item.linha ?? {}) as Record<string, unknown>,
+    })),
+    [folha, linhas],
+  );
+
+  const linhasApontadasCount = useMemo(
+    () => contarLinhasComApontamento(linhasConferencia.map(({ it }) => it.linha)),
+    [linhasConferencia],
+  );
+
   const linhasFinais = useMemo(
     () =>
-      situacaoFilter === "todas"
-        ? linhasConferencia
-        : linhasConferencia.filter((x) => derivarSituacao(x.conf) === situacaoFilter),
-    [linhasConferencia, situacaoFilter],
+      linhasConferencia.filter(x => (situacaoFilter === "todas" || derivarSituacao(x.conf) === situacaoFilter)
+        && (!pendingOnly || linhaTemApontamento(x.it.linha))),
+    [linhasConferencia, situacaoFilter, pendingOnly],
   );
+  const linhasApontadasVisiveis = linhasFinais
+    .filter(({ it }) => linhaTemApontamento(it.linha))
+    .map(({ it }) => it.profissional.id);
+  const indicePendenciaEncontrada = linhasApontadasVisiveis.indexOf(pendenciaAtualId ?? "");
+  const posicaoPendenciaAtual = linhasApontadasVisiveis.length
+    ? (indicePendenciaEncontrada >= 0 ? indicePendenciaEncontrada : 0) + 1
+    : 0;
 
   // Lotação = nome da unidade selecionada, exceto quando a unidade for do
   // tipo UBS ("Atenção Básica") — nesse caso mostramos o setor do
@@ -1374,7 +1606,8 @@ export function FrequenciasContratadosPage() {
 
   /* ------- ERP grid derivados de UI ------- */
 
-  const colKeysAll = useMemo(() => [...CAMPOS_NUM] as string[], []);
+  const gridLayout = useMemo(() => getFrequencyGridLayout("contratados", compact), [compact]);
+  const colKeysAll = useMemo(() => gridLayout.launch.map((column) => column.key), [gridLayout]);
   const rowIdsAll = useMemo(
     () => linhasFinais.map((x: any) => x.it.profissional.id as string),
     [linhasFinais],
@@ -1382,7 +1615,7 @@ export function FrequenciasContratadosPage() {
   // 3 (Nº/Matrícula/Nome) + CPF + Cargo + Lotação
   // + CAMPOS_NUM (Dias, Faltas, ATT, HE50, HE100, ADN, Plantões, Sobreavisos, Incentivo)
   // + Conta + Observações + Status
-  const colCount = 3 + 3 + CAMPOS_NUM.length + 3;
+  const colCount = 3 + gridLayout.launch.length + gridLayout.auxiliary.length + 1;
 
   const totCampo = useMemo(() => {
     const acc: Record<string, number> = {};
@@ -1415,39 +1648,172 @@ export function FrequenciasContratadosPage() {
     };
   }, [rowsConf, totCampo]);
 
-  const handlePaste = useCallback(
-    (rowId: string, colKey: string, matrix: string[][]) => {
-      const rStart = rowIdsAll.indexOf(rowId);
-      const cStart = colKeysAll.indexOf(colKey);
-      if (rStart < 0 || cStart < 0) return;
-      setLinhas((prev) => {
-        const next = { ...prev };
-        let touched = 0;
-        matrix.forEach((row, dr) => {
-          row.forEach((cell, dc) => {
-            const rId = rowIdsAll[rStart + dr];
-            const cKey = colKeysAll[cStart + dc];
-            if (!rId || !cKey) return;
-            const cur = next[rId];
-            if (!cur) return;
-            const raw = String(cell ?? "").trim();
-            const n = normalizarParaSoma(raw);
-            const finalValue = /^-?\d+([.,]\d+)?$/.test(raw) ? n : raw;
-            next[rId] = { ...cur, [cKey]: finalValue, _dirty: true };
-            touched++;
-          });
-        });
-        if (touched) toast.success(`${touched} valor(es) colado(s).`);
-        if (touched) {
-          contingencia.checkpoint(prev, next);
-          linhasRef.current = next;
-          void autosaveRef.current.saveNow();
+  const pasteContext = JSON.stringify([competenciaId, unidadeId, [...setorFilterValido].sort()]);
+  useEffect(() => {
+    setPastePlan(null);
+    setCopyPlan(null);
+    setSelecionados(new Set());
+  }, [pasteContext]);
+  const pasteEditable = (id: string) => {
+    const item = folha?.find(it => it.profissional.id === id);
+    return !!item && !readonlyLinha(linhasRef.current[id], item.profissional.setor_id);
+  };
+  const handlePaste = (rowId: string, field: string, matrix: string[][]) => {
+    if (matrix.reduce((total, row) => total + row.length, 0) > 5000) {
+      toast.error("Cole até 5.000 células por vez para conferir o preenchimento.");
+      return;
+    }
+    const plan = planFrequencyPaste({ context: pasteContext, rowId, field, matrix,
+      rowIds: rowIdsAll, fields: colKeysAll, rows: linhasRef.current, editable: pasteEditable, normalize: normalizarParaSoma });
+    if (!plan.changes.length) { toast.info("Nenhuma alteração em células editáveis nesta seleção."); return; }
+    setPastePlan(plan);
+  };
+  const confirmarColagem = () => {
+    if (!pastePlan) return;
+    try {
+      const before = linhasRef.current;
+      const next = applyFrequencyPaste(pastePlan, pasteContext, before, pasteEditable);
+      contingencia.checkpoint(before, next);
+      linhasRef.current = next;
+      setLinhas(next);
+      setPastePlan(null);
+      setSelecionados(new Set());
+      void autosaveRef.current.saveNow();
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível aplicar a colagem."); }
+  };
+
+  /* ----- Melhorias profissionais: lote, mês anterior e atalhos ----- */
+  // Copiar mês anterior / lote: em mês fechado ou folha somente leitura a
+  // barra continua visível e desabilitada, com o motivo (não some).
+  const motivoLoteIndisponivel = canEdit
+    ? null
+    : carregandoContexto
+      ? "Atualizando unidade, competência ou setor: aguarde a nova folha carregar para copiar o mês anterior ou lançar em lote."
+      : compFechada
+        ? "Competência encerrada, em modo somente leitura: copiar o mês anterior e lançar em lote ficam desabilitados."
+        : folhaSomenteLeitura
+          ? "Folha aprovada ou arquivada, em modo somente leitura: copiar o mês anterior e lançar em lote ficam desabilitados."
+          : prazoBloqueado
+            ? "Prazo de envio encerrado: copiar o mês anterior e lançar em lote ficam desabilitados."
+            : isGlobalView
+              ? "Visão consolidada de todas as unidades, somente para consulta: selecione uma unidade para copiar o mês anterior ou lançar em lote."
+              : null;
+  const visiveisEditaveis = rowIdsAll.filter((id) => pasteEditable(id));
+  const selecionadosVisiveis = rowIdsAll.filter((id) => selecionados.has(id));
+  const compAnterior = competenciaAnterior(competencias, compSel);
+  const rotuloMesAnterior = compAnterior
+    ? `${String(compAnterior.mes).padStart(2, "0")}/${compAnterior.ano}`
+    : null;
+  const camposCopiaContratados = CAMPOS_COPIA_MES_ANTERIOR.contratados;
+  const rotulosCamposCopia = camposCopiaContratados
+    .map((key) => CONTRATADOS_LAUNCH_COLUMNS.find((c) => c.key === key)?.label ?? key)
+    .join(", ");
+
+  const aplicarLote = (campo: string, valor: string) => {
+    const plan = planBulkLaunch({
+      context: pasteContext,
+      rowIds: selecionadosVisiveis,
+      field: campo,
+      value: valor,
+      rows: linhasRef.current,
+      editable: pasteEditable,
+    });
+    if (!plan.changes.length) {
+      toast.info(
+        plan.inalterados > 0
+          ? "Os selecionados já têm esse valor; nada para lançar."
+          : "Nenhum selecionado editável para lançar.",
+      );
+      return;
+    }
+    // Mesma conferência da colagem: nada grava antes de confirmar.
+    setPastePlan(plan);
+  };
+
+  const copiarMesAnterior = async () => {
+    if (!compAnterior || !rotuloMesAnterior || !canEdit || isGlobalView) return;
+    setCopiandoMesAnterior(true);
+    try {
+      // Somente leitura direta (RLS do usuário) na mesma tabela da folha.
+      const origem = new Map<string, Record<string, unknown>>();
+      const colunas = ["profissional_id", ...camposCopiaContratados].join(", ");
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("frequencias_contratados")
+          .select(colunas)
+          .eq("competencia_id", compAnterior.id)
+          .eq("unidade_id", unidadeId)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw error;
+        for (const linhaAnt of (data ?? []) as any[]) {
+          origem.set(linhaAnt.profissional_id, linhaAnt);
         }
-        return next;
+        if (!data || data.length < 1000) break;
+      }
+      if (!origem.size) {
+        toast.info(`Não há folha de contratados em ${rotuloMesAnterior} nesta unidade.`);
+        return;
+      }
+      const plan = planCopyPreviousMonth({
+        context: pasteContext,
+        rowIds: rowIdsAll,
+        fields: camposCopiaContratados,
+        rows: linhasRef.current,
+        source: origem,
+        editable: pasteEditable,
       });
-    },
-    [rowIdsAll, colKeysAll, contingencia.checkpoint],
-  );
+      if (!plan.comOrigem) {
+        toast.info(`Nenhum profissional visível tem lançamento em ${rotuloMesAnterior}.`);
+        return;
+      }
+      setCopyPlan(plan);
+    } catch (error) {
+      toast.error(error instanceof Error ? `Falha ao buscar o mês anterior: ${error.message}` : "Falha ao buscar o mês anterior.");
+    } finally {
+      setCopiandoMesAnterior(false);
+    }
+  };
+
+  const escolherCopiaMesAnterior = (modo: "seguro" | "completo") => {
+    if (!copyPlan) return;
+    const plan = modo === "seguro" ? copyPlan.seguro : copyPlan.completo;
+    setCopyPlan(null);
+    if (!plan.changes.length) {
+      toast.info("Nada para copiar: os valores já estão iguais aos do mês anterior.");
+      return;
+    }
+    // Conferência detalhada atual → novo antes de gravar (mesma da colagem).
+    setPastePlan(plan);
+  };
+
+  const atalhoLancamento = (rowId: string, colKey: string, acao: AcaoAtalhoGrade) => {
+    if (!pasteEditable(rowId)) return;
+    const linha = linhasRef.current[rowId];
+    if (!linha) return;
+    if (acao === "dias-do-mes") {
+      if (!compSel) return;
+      const item = folha?.find((it: any) => it.profissional.id === rowId);
+      const conf = mergeConferencia(
+        { id: rowId, status: item?.profissional.status ?? null, situacao_funcional: (item?.profissional as any)?.situacao_funcional ?? null } as ProfConferencia,
+        confMap,
+      );
+      if (overrideSituacaoFolha(conf)) {
+        toast.info("Profissional em situação que substitui os dias (férias/licença/afastamento): dias não lançados.");
+        return;
+      }
+      updateCampo(rowId, "dias_trabalhados", String(DIAS_MES_COMERCIAL));
+    } else if (acao === "falta-mais-um") {
+      updateCampo(rowId, "dias_falta", String(normalizarParaSoma(linha.dias_falta) + 1));
+    } else {
+      const indice = rowIdsAll.indexOf(rowId);
+      if (indice <= 0) return;
+      const valorAcima = (linhasRef.current[rowIdsAll[indice - 1]] as any)?.[colKey];
+      if (typeof valorAcima !== "string" && typeof valorAcima !== "number") return;
+      updateCampo(rowId, colKey as keyof LinhaState, valorAcima);
+    }
+  };
 
 
 
@@ -1458,6 +1824,20 @@ export function FrequenciasContratadosPage() {
     tr?.scrollIntoView({ block: "center", behavior: "smooth" });
     tr?.querySelector<HTMLInputElement>(".erp-cell-input")?.focus();
   }
+
+  const navegarPendencia = (direcao: -1 | 1) => {
+    const indiceAtual = linhasApontadasVisiveis.indexOf(pendenciaAtualId ?? "");
+    const proximo = indiceProximaPendencia(linhasApontadasVisiveis.length, indiceAtual, direcao);
+    if (proximo === null) return;
+    const profissionalId = linhasApontadasVisiveis[proximo];
+    setPendenciaAtualId(profissionalId);
+    focarLinha(profissionalId);
+  };
+
+  const professionalNavigation = useConfirmedNavigation({
+    items: linhasFinais.map(item => item.conf), currentId: dossieProf?.id,
+    select: setDossieProf, flush: () => autosaveRef.current.flush(),
+  });
 
   const [selectedRowId] = useSelectedErpRow();
 
@@ -1471,6 +1851,16 @@ export function FrequenciasContratadosPage() {
     { id: "sem_matricula", label: "Sem matrícula" },
     { id: "sem_cpf", label: "Sem CPF" },
   ];
+  const filtrosAtivos = [busca.trim().length > 0, cargoFilter !== "todos", funcaoFilter !== "todos",
+    setorFilterValido.length > 0 && setorFilterValido.length !== (setoresOpts?.length ?? 0), semSetorOnly, pendFilter !== "todos",
+    situacaoFilter !== "todas", pendingOnly].filter(Boolean).length;
+  const limparFiltros = () => {
+    void trocarContextoComFlush(() => {
+      setBusca(""); setCargoFilter("todos"); setFuncaoFilter("todos"); setSetorFilter([]); setSemSetorOnly(false);
+      setPendFilter("todos"); setSituacaoFilter("todas"); setPendingOnly(false);
+      void navigate({ to: sheetPath, search: { ...search, setorId: undefined, setores: undefined }, replace: true });
+    });
+  };
 
   if (!canView) {
     return (
@@ -1490,20 +1880,56 @@ export function FrequenciasContratadosPage() {
   );
   const podeEditarFluxoDossie = canEdit && !folhaSomenteLeitura && !edicaoAdministrativaDossie;
   const podeEditarDadosDossie = !!itemDossie && canEdit && !readonlyLinha(dossieProf ? linhas[dossieProf.id] : undefined, setorDossie);
+  const profissionalHistorico = dossieProf ? {
+    id: dossieProf.id,
+    nome_completo: dossieProf.nome ?? "Profissional",
+    matricula: dossieProf.matricula ?? null,
+    status: dossieProf.status ?? dossieProf.situacao_funcional ?? "ativo",
+    unidade_id: dossieProf.unidade_id ?? unidadeId ?? null,
+    setor_id: dossieProf.setor_id ?? null,
+    cargos: dossieProf.cargo ? { nome: dossieProf.cargo } : null,
+    funcoes: dossieProf.funcao ? { nome: dossieProf.funcao } : null,
+    setores: dossieProf.setor ? { nome: dossieProf.setor } : null,
+    unidades: { nome: (dossieProf as any).unidade_nome ?? unidadesVisiveis.find((u: any) => String(u.id) === String(dossieProf.unidade_id ?? unidadeId))?.nome ?? "Unidade não informada" },
+    vinculos: { nome: dossieProf.vinculo ?? "Contratado", natureza: dossieProf.vinculo_natureza ?? null },
+  } : null;
+  const statusAtualHistorico = String((itemDossie?.linha as any)?.status ?? (itemDossie?.linha as any)?.status_linha ?? folhaStatusUnificado);
+  const competenciaLabelDossie = compSel
+    ? `${String(compSel.mes ?? "").padStart(2, "0")}/${compSel.ano ?? ""}`
+    : "Competência não identificada";
 
   return (
-    <div className="p-4 md:p-6 space-y-4">
+    <div className="frequency-sheet space-y-2 p-1 sm:p-2 md:p-3">
+      {showWorkspaceNav && <FrequencyWorkspaceNav active="contratados" competenciaId={competenciaId} unidadeId={unidadeId} setores={setorFilterValido} />}
       <BannerRecuperacaoContingencia {...contingencia} />
-      <FolhaBreadcrumb current="Folha Pagamento — Contratados" />
+      {!contextManaged && <FolhaBreadcrumb current="Folha Pagamento — Contratados" />}
       {canEdit && masterEdicaoAprovada && (statusAprovado(folhaStatusUnificado) || statusSetoresRaw?.some(s => statusAprovado(s.status))) && (
         <div role="status" className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
           <strong>Edição administrativa — folha aprovada.</strong> Os lançamentos existentes na folha aprovada podem ser corrigidos na grade sem reabrir a folha; a aprovação original é preservada.
         </div>
       )}
-      {retificacaoLiberada && (
-        <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      {(retificacaoLiberada || emRetificacao(folhaStatusUnificado)) && (
+        <div role="status" className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{MSG_RETIFICACAO} Os setores não devolvidos permanecem bloqueados.</span>
+          <div className="min-w-0 flex-1">
+            <p>{MSG_RETIFICACAO} {retificacaoLiberada && "Os setores não devolvidos permanecem bloqueados."}</p>
+            <p className="mt-1 text-xs">
+              {progressoRetificacao.total > 0
+                ? `${progressoRetificacao.revisadas} de ${progressoRetificacao.total} pendências revisadas · ${progressoRetificacao.pendentes} pendente(s) de ajuste.`
+                : "Nenhuma pendência de retificação identificada nesta folha."}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <span className="text-xs tabular-nums" aria-live="polite">
+              {linhasApontadasVisiveis.length > 0 ? `Pendência ${posicaoPendenciaAtual} de ${linhasApontadasVisiveis.length}` : "Sem pendências visíveis"}
+            </span>
+            <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!linhasApontadasVisiveis.length} onClick={() => navegarPendencia(-1)}>Anterior</Button>
+            <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!linhasApontadasVisiveis.length} onClick={() => navegarPendencia(1)}>Próxima</Button>
+            <Button type="button" size="sm" variant={pendingOnly ? "default" : "outline"} aria-pressed={pendingOnly}
+              disabled={linhasApontadasCount === 0 && !pendingOnly} onClick={() => setPendingOnly((current) => !current)}>
+              {pendingOnly ? "Mostrar todos" : `Filtrar pendências (${linhasApontadasCount})`}
+            </Button>
+          </div>
         </div>
       )}
       {prazoBloqueado && (
@@ -1518,172 +1944,75 @@ export function FrequenciasContratadosPage() {
           <span>{MSG_VISAO_CONSOLIDADA}</span>
         </div>
       )}
-      <header className="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-primary" />
-            <h1 className="text-2xl font-semibold">Frequência — Contratados</h1>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            Folha de contratados no formato HMO — uma linha por profissional, com dados bancários
-            para conferência da folha de pagamento.
-          </p>
+      <FrequencyContextBar
+        tipo="contratados"
+        usuarioId={me?.id ?? null}
+        competencias={competencias ?? []}
+        competenciaId={competenciaId}
+        competenciaAtualId={compAtiva?.id ?? null}
+        onCompetencia={(id) => void trocarContextoComFlush(() => {
+          setCompetenciaId(id);
+          if (contextManaged) void navigate({ to: sheetPath, search: frequencyContextSearch(search, { competenciaId: id }), replace: true });
+        })}
+        unidades={unidadesVisiveis}
+        unidadeId={unidadeId}
+        onUnidade={(id) => void trocarContextoComFlush(() => {
+          setSemSetorOnly(false);
+          setUnidadeId(id);
+          if (contextManaged) void navigate({ to: sheetPath, search: frequencyContextSearch(search, { unidadeId: id }), replace: true });
+        })}
+        podeTodasUnidades={isGlobal}
+        unidadeTravada={!isGlobal && unidadesVisiveis.length <= 1}
+        setores={(setoresOpts ?? []).map((s: any) => ({
+          id: String(s.id),
+          nome: String(s.nome ?? "Setor sem nome"),
+          status: statusSetoresRaw?.find((item) => item.id === String(s.id))?.status ?? null,
+        }))}
+        setoresSelecionados={setorFilterValido}
+        onSetores={(v) => void trocarContextoComFlush(() => { setSemSetorOnly(false); setSetorFilter(v); void navigate({ to: sheetPath, search: contextManaged ? { ...search, setorId: undefined, setores: v } : { ...search, setorId: undefined, setores: undefined }, replace: true }); })}
+        semSetorAtivo={semSetorOnly}
+        onSemSetor={() => void trocarContextoComFlush(() => { setSemSetorOnly(true); setSetorFilter([]); void navigate({ to: sheetPath, search: contextManaged ? { ...search, setorId: undefined, setores: [] } : { ...search, setorId: undefined, setores: undefined }, replace: true }); })}
+        contagemPorSetor={contagemAnterior ? null : contagemProfissionais?.porSetor ?? null}
+        profissionaisSemSetor={!contagemAnterior && consultaSemSetorConcluida ? profissionaisSemSetor : null}
+        totalProfissionaisUnidade={!contagemAnterior && consultaSemSetorConcluida ? contagemProfissionais?.total ?? null : null}
+        setorIndisponivel={isGlobalView}
+      />
+      {carregandoContexto && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-foreground">
+          <span className="frequency-grid-state-spinner" aria-hidden="true" />
+          <span>
+            <strong>Atualizando unidade, competência ou setor…</strong>{" "}
+            {linhasFinais.length > 0
+              ? "Exibindo a leitura anterior apenas para consulta; a edição fica pausada até a nova folha carregar."
+              : "Buscando os profissionais do contexto selecionado."}
+          </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+      )}
+      <header className="frequency-sheet-command-header frequency-sheet-command-header--modern">
+        <div className="frequency-sheet-command-context flex min-w-0 flex-wrap items-center gap-2">
+          <FileSpreadsheet className="h-4 w-4 shrink-0 text-primary" />
+          <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">Frequência — Contratados</h1>
+        </div>
+        <div className="frequency-sheet-command-actions flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <AutosaveBadge status={autosave.status} onRetry={autosave.retry} />
-          <Button
-            variant="outline"
-            onClick={() => mSalvar.mutate()}
-            disabled={!canEdit || mSalvar.isPending}
-          >
-            <Save className="mr-1.5 h-4 w-4" /> Salvar rascunho
-          </Button>
-          <Button
-            onClick={() => setEnviarAberto(true)}
-            disabled={!podeEnviar || mEnviar.isPending}
-            title={consolidacaoSetorial.todosEnviados ? "Todos os setores desta unidade já foram enviados para análise." : undefined}
-          >
-            <Send className="mr-1.5 h-4 w-4" /> Enviar para análise
-          </Button>
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="secondary" onClick={handleExportarPdf} disabled={!folhaAprovada}>
-                    <FileDown className="mr-1.5 h-4 w-4" /> PDF Oficial
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {!folhaAprovada && <TooltipContent>Disponível somente após aprovação</TooltipContent>}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="outline" onClick={handleExportarExcel} disabled={!folhaAprovada}>
-                    <Download className="mr-1.5 h-4 w-4" /> Exportar Excel
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {!folhaAprovada && <TooltipContent>Disponível somente após aprovação</TooltipContent>}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="secondary" onClick={handleExportarPdfModeloCer}>
-                    <FileDown className="mr-1.5 h-4 w-4" /> PDF Modelo Gestão-SMS
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>Réplica do modelo oficial da SMS (com brasões)</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="outline" onClick={handleExportarExcelModeloCer}>
-                    <FileSpreadsheet className="mr-1.5 h-4 w-4" /> Excel Modelo Gestão-SMS
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>Réplica do modelo oficial da SMS (com brasões)</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          <div className="frequency-sheet-header-status flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-background px-3 py-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Status da Unidade:</span>
+          <StatusBadge domain="frequencia" value={consolidacaoSetorial.status} />
+          {consolidacaoSetorial.status === "parcialmente_enviada" && (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {consolidacaoSetorial.concluidos} de {consolidacaoSetorial.total} setores enviados
+            </span>
+          )}
+        </div>
+          <Button className="h-9 rounded-lg px-3 text-xs" variant="outline" onClick={() => mSalvar.mutate()} disabled={!canEdit || mSalvar.isPending}><Save className="mr-1.5 h-3.5 w-3.5" /> Salvar</Button>
+          <Button className="h-9 rounded-lg px-3 text-xs" onClick={() => setEnviarAberto(true)} disabled={!podeEnviar || mEnviar.isPending} title={consolidacaoSetorial.todosEnviados ? "Todos os setores desta unidade já foram enviados para análise." : undefined}><Send className="mr-1.5 h-3.5 w-3.5" /> Enviar</Button>
         </div>
       </header>
 
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 items-end">
-        <div>
-          <label className="text-xs text-muted-foreground">Competência</label>
-          <Select
-            value={competenciaId}
-            onValueChange={(v) => void trocarContextoComFlush(() => setCompetenciaId(v))}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Selecionar" />
-            </SelectTrigger>
-            <SelectContent>
-              {competencias?.map((c) => (
-                <SelectItem key={c.id} value={c.id}>
-                  {MESES[(c.mes ?? 1) - 1]}/{c.ano}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Unidade</label>
-          <UnidadeFilter
-            value={unidadeId}
-            onChange={(v) => void trocarContextoComFlush(() => setUnidadeId(v))}
-            placeholder="Selecionar unidade"
-            className="w-[200px]"
-          />
-
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Buscar</label>
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={busca}
-              onChange={(e) => setBusca(e.target.value)}
-              placeholder="Nome, matrícula ou cargo"
-              className="pl-8"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Cargo</label>
-          <Select value={cargoFilter} onValueChange={setCargoFilter}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="todos">Todos</SelectItem>
-              {cargosOpts?.map((c: any) => (
-                <SelectItem key={c.id} value={c.id}>
-                  {c.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Função</label>
-          <Select value={funcaoFilter} onValueChange={setFuncaoFilter}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="todos">Todas</SelectItem>
-              {funcoesOpts?.map((f: any) => (
-                <SelectItem key={f.id} value={f.id}>
-                  {f.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="w-[200px]">
-          <label className="text-xs text-muted-foreground block mb-1">Setor</label>
-          <MultiSelect
-            options={(setoresOpts ?? []).map((s: any) => ({ label: s.nome, value: s.id }))}
-            onValueChange={(v) => void trocarContextoComFlush(() => setSetorFilter(v))}
-            defaultValue={setorFilter}
-            placeholder={
-              isGlobalView
-                ? "Indisponível na visão consolidada"
-                : unidadeId
-                  ? "Selecionar Setores"
-                  : "Selecione uma unidade"
-            }
-            maxCount={2}
-            disabled={!unidadeId || isGlobalView}
-          />
-        </div>
-      </div>
-
       <BannerReabrirFolha
+        edicaoAdministrativa={canEdit && masterEdicaoAprovada}
         visivel={
+          !carregandoContexto &&
           !isGlobalView &&
           String(folhaStatusUnificado ?? "") === "aprovada" &&
           (isMaster || perfilCodigo === "GESTOR")
@@ -1700,19 +2029,14 @@ export function FrequenciasContratadosPage() {
         </div>
       )}
 
-      {folhaStatusUnificado === "devolvida" && (
-        <Alert variant="destructive" className="mb-6 border-amber-200 bg-amber-50 text-amber-900">
-          <AlertOctagon className="h-4 w-4 stroke-amber-600" />
-          <AlertTitle className="font-semibold text-amber-800">Folha devolvida para correção</AlertTitle>
-          <AlertDescription className="text-amber-700">
-            Esta frequência foi devolvida pelo analista e está aberta para edição.
-            {ultimaAcao?.observacoes && (
-              <div className="mt-2 rounded bg-amber-100/50 p-2 text-sm italic border border-amber-200">
-                <strong>Motivo:</strong> {ultimaAcao.observacoes}
-              </div>
-            )}
-          </AlertDescription>
-        </Alert>
+      {!carregandoContexto && emRetificacao(folhaStatusUnificado) && (
+        <div role="status" className="rounded-xl border border-amber-500/20 bg-amber-500/[0.055] p-4 text-sm text-amber-800 dark:text-amber-200">
+          <p className="font-semibold">Folha devolvida para correção</p>
+          <p className="mt-1 text-xs leading-relaxed">Esta frequência está liberada para retificação conforme as permissões e o prazo especial já existentes. Corrija os apontamentos destacados e reenvie para nova análise.</p>
+        </div>
+      )}
+      {frequenciaId && !carregandoContexto && (
+        <HistoricoRetificacao frequenciaIds={[frequenciaId]} />
       )}
 
       {consolidacaoSetorial.parcialInvalida && (
@@ -1726,118 +2050,228 @@ export function FrequenciasContratadosPage() {
           <span>Todos os setores desta unidade já foram enviados para análise.</span>
         </div>
       )}
-      <div className="flex items-center justify-between gap-4">
-        <KpiFolhaBar k={kpi} className="flex-1" />
-        <div className="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg border bg-card shadow-sm">
-          <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            Status da Unidade:
-          </span>
-          {consolidacaoSetorial.status === "parcialmente_enviada" ? (
-            <span title="Parte dos setores já foi enviada; os demais continuam disponíveis para envio." className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-200">
-              Parcialmente Enviada ({consolidacaoSetorial.concluidos} de {consolidacaoSetorial.total})
-            </span>
-          ) : (
-            <StatusBadge domain="frequencia" value={consolidacaoSetorial.status} />
-          )}
-        </div>
-      </div>
-      <ResumoDiasFaltasAtt
-        totais={{
-          dias: totCampo.dias_trabalhados ?? 0,
-          faltas: totCampo.dias_falta ?? 0,
-          att: totCampo.atestado ?? 0,
-        }}
-        selecionado={(() => {
-          if (!selectedRowId) return null;
-          const l = linhas[selectedRowId];
-          const p = rowsConf.find((r) => r.id === selectedRowId);
-          if (!l || !p) return null;
-          return {
-            nome: p.nome ?? "—",
-            valores: {
-              dias: Number(l.dias_trabalhados ?? 0),
-              faltas: Number(l.dias_falta ?? 0),
-              att: Number(l.atestado ?? 0),
-            },
-          };
-        })()}
-      />
-      <div className="space-y-2 rounded-lg border bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <InconsistenciasPanel rows={rowsConf} onGoto={focarLinha} />
-        </div>
-        <SituacaoFilter value={situacaoFilter} onChange={setSituacaoFilter} />
-        <div className="flex flex-wrap items-center gap-1.5">
-          <FilterIcon className="mr-0.5 h-3.5 w-3.5 text-muted-foreground" />
-          {PEND_OPTS.map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              onClick={() => setPendFilter(o.id)}
-              className={cn(
-                "rounded-full px-2.5 py-1 text-xs ring-1 transition",
-                pendFilter === o.id
-                  ? "bg-primary text-primary-foreground ring-primary"
-                  : "bg-white text-slate-700 ring-slate-200 hover:bg-slate-50",
-              )}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <section aria-label="Conferência geral da folha" className="frequency-kpi-panel">
+        <KpiFolhaBar k={kpi} className="w-full flex-1" atualizando={carregandoContexto} />
+        
+      </section>
 
-      <div className="erp-grid">
-        <ErpGridProvider rowIds={rowIdsAll} colKeys={colKeysAll} onPaste={handlePaste}>
+      <section aria-label="Filtros da folha de contratados" className="frequency-open-filters frequency-filter-panel">
+        <div className="frequency-filter-panel-heading">
+          <div className="min-w-0">
+            <span className="frequency-section-eyebrow">Filtros da folha</span>
+            <p className="frequency-section-description">Localize profissionais e refine os resultados da competência atual.</p>
+          </div>
+        </div>
+        <div className="frequency-filter-panel-toolbar">
+          <div className="frequency-filter-search">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input id="busca-contratados-grade" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Nome, matrícula, CPF ou cargo" className="h-10 w-full rounded-lg bg-background pl-8 pr-9 text-sm" aria-label="Buscar profissional" title="Buscar por nome, matrícula, CPF ou cargo (Ctrl+K). O termo encontrado fica destacado na grade." />
+            {!busca && <BuscaShortcutHint />}
+            {busca.length > 0 && (
+              <button type="button" className="frequency-filter-search-clear" aria-label="Limpar busca" title="Limpar busca" onClick={() => setBusca("")}>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="frequency-filter-results-actions">
+            <span className="frequency-filter-results" role="status" aria-live="polite">
+              {filtrosAtivos} {filtrosAtivos === 1 ? "filtro ativo" : "filtros ativos"} · {carregandoContexto
+                ? linhasFinais.length > 0
+                  ? `atualizando… leitura anterior com ${linhasFinais.length} ${linhasFinais.length === 1 ? "profissional" : "profissionais"}`
+                  : "atualizando profissionais…"
+                : `${linhasFinais.length} ${linhasFinais.length === 1 ? "profissional exibido" : "profissionais exibidos"}`}
+            </span>
+            <Button type="button" size="sm" variant="outline" className="h-9 shrink-0 rounded-lg px-3 text-xs" onClick={limparFiltros} disabled={filtrosAtivos === 0}>Limpar filtros</Button>
+          </div>
+        </div>
+        <div className="frequency-filter-grid grid gap-3 sm:grid-cols-2">
+          <div className="frequency-filter-field min-w-0 space-y-1">
+            <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Cargo</label>
+            <Select value={cargoFilter} onValueChange={setCargoFilter}>
+              <SelectTrigger aria-label="Filtrar por cargo" className="h-9 rounded-lg text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="todos">Todos os cargos</SelectItem>{cargosOpts?.map((c: any) => <SelectItem key={c.id} value={c.id}>{c.nome}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="frequency-filter-field min-w-0 space-y-1">
+            <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Função</label>
+            <Select value={funcaoFilter} onValueChange={setFuncaoFilter}>
+              <SelectTrigger aria-label="Filtrar por função" className="h-9 rounded-lg text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="todos">Todas as funções</SelectItem>{funcoesOpts?.map((f: any) => <SelectItem key={f.id} value={f.id}>{f.nome}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="frequency-filter-section">
+          <div className="frequency-filter-section-label">Situação funcional</div>
+          <SituacaoFilter value={situacaoFilter} onChange={setSituacaoFilter} className="gap-2" />
+        </div>
+        <div className="frequency-filter-section">
+          <div className="frequency-filter-section-label">Pendências cadastrais</div>
+          <div className="frequency-filter-pending-options" role="group" aria-label="Filtrar pendências cadastrais">
+            {PEND_OPTS.map((o) => <button key={o.id} type="button" onClick={() => setPendFilter(o.id)} aria-pressed={pendFilter === o.id}
+              className={cn("min-h-8 rounded-full px-3 py-1.5 text-xs ring-1 transition", pendFilter === o.id ? "bg-primary text-primary-foreground ring-primary" : "bg-background text-muted-foreground ring-border hover:bg-muted hover:text-foreground")}>{o.label}</button>)}
+          </div>
+        </div>
+      </section>
+
+
+      {filtroSetorAtivo && !contagemAnterior && consultaSemSetorConcluida && profissionaisSemSetor > 0 && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <span className="font-semibold">Aviso de lotação:</span>
+          <span>
+            Esta unidade possui <strong>{profissionaisSemSetor}</strong>{" "}
+            {profissionaisSemSetor === 1
+              ? "profissional contratado sem setor cadastrado que aparece apenas na visualização Geral."
+              : "profissionais contratados sem setor cadastrado que aparecem apenas na visualização Geral."}{" "}
+            Limpe o filtro de setor para consultá-los. Nenhum dado foi perdido.
+          </span>
+        </div>
+      )}
+
+      {!carregandoContexto && !isGlobalView && unidadeId && me?.is_master && compSel?.status === "aberta" && ["rascunho", "com_pendencias", "rejeitada", "devolvida"].includes(String(folhaStatusUnificado)) && (
+        <ExclusoesCompetenciaDialog
+          folha="contratados"
+          competenciaId={competenciaId}
+          unidadeId={unidadeId}
+          linhas={(folha ?? []).map((item: any) => ({
+            profissional: {
+              id: item.profissional.id,
+              nome: item.profissional.nome,
+              matricula: item.profissional.matricula,
+              setor: item.profissional.setor,
+            },
+            linhaId: item.linha?.id ?? null,
+          }))}
+        />
+      )}
+
+      <FrequencyGridTools atualizando={carregandoContexto} compact={compact} onCompactChange={setCompact} pendingOnly={pendingOnly} onPendingChange={setPendingOnly} pdfCompact={pdfCompacto} onPdfCompactChange={setPdfCompacto} count={linhasFinais.length} totalCount={linhasConferencia.length} issueCount={linhasApontadasCount} issuePositionLabel={linhasApontadasVisiveis.length > 0 ? `Pendência ${posicaoPendenciaAtual} de ${linhasApontadasVisiveis.length}` : "Sem pendências visíveis"} onPreviousIssue={linhasApontadasVisiveis.length ? () => navegarPendencia(-1) : undefined} onNextIssue={linhasApontadasVisiveis.length ? () => navegarPendencia(1) : undefined}
+        actions={<DropdownMenu>
+          <DropdownMenuTrigger asChild><Button type="button" variant="outline" className="h-9 rounded-lg px-3 text-xs"><Download className="mr-1.5 h-3.5 w-3.5" /> Exportar</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-64"><DropdownMenuLabel>Formatos de exportação</DropdownMenuLabel>
+            <DropdownMenuItem disabled={carregandoContexto || !folhaAprovada} onSelect={() => void handleExportarPdf()}><FileDown className="mr-2 h-4 w-4" /> PDF Oficial {!folhaAprovada && <span className="ml-1 text-xs text-muted-foreground">· após aprovação</span>}</DropdownMenuItem>
+            <DropdownMenuItem disabled={carregandoContexto || !folhaAprovada} onSelect={() => void handleExportarExcel()}><FileSpreadsheet className="mr-2 h-4 w-4" /> Planilha Excel {!folhaAprovada && <span className="ml-1 text-xs text-muted-foreground">· após aprovação</span>}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={carregandoContexto} onSelect={() => void handleExportarPdfModeloCer()}><FileDown className="mr-2 h-4 w-4" /> PDF Modelo Gestão-SMS</DropdownMenuItem>
+            <DropdownMenuItem disabled={carregandoContexto} onSelect={() => void handleExportarExcelModeloCer()}><FileSpreadsheet className="mr-2 h-4 w-4" /> Excel Modelo Gestão-SMS</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>}
+      />
+      <FrequencyBulkBar
+        campos={CONTRATADOS_LAUNCH_COLUMNS}
+        totalSelecionados={selecionadosVisiveis.length}
+        totalVisiveis={rowIdsAll.length}
+        podeEditar={canEdit && !isGlobalView && !!folha}
+        motivoIndisponivel={motivoLoteIndisponivel}
+        copiando={copiandoMesAnterior}
+        rotuloMesAnterior={rotuloMesAnterior}
+        onSelecionarVisiveis={() => setSelecionados(new Set(visiveisEditaveis))}
+        onLimparSelecao={() => setSelecionados(new Set())}
+        onAplicarLote={aplicarLote}
+        onCopiarMesAnterior={() => void copiarMesAnterior()}
+      />
+      <CopyPreviousMonthDialog
+        plano={copyPlan}
+        rotuloMesAnterior={rotuloMesAnterior ?? ""}
+        camposCopiados={rotulosCamposCopia}
+        onCancel={() => setCopyPlan(null)}
+        onChoose={escolherCopiaMesAnterior}
+      />
+      <FrequencyPasteReview plan={pastePlan} onCancel={() => setPastePlan(null)} onConfirm={confirmarColagem}
+        rowName={id => folha?.find(it => it.profissional.id === id)?.profissional.nome ?? "Profissional"}
+        fieldName={field => ({ dias_trabalhados: "Dias", dias_falta: "Faltas", atestado: "Atestado", he_50: "HE 50%", he_100: "HE 100%", adn: "Adicional noturno", plantoes: "Plantões", sobreaviso: "Sobreaviso", incentivo: "Incentivo" } as Record<string, string>)[field] ?? field} />
+      <div key={linhasScopeKey} translate="no" className={`erp-grid frequency-grid-viewport notranslate ${carregandoContexto ? "opacity-70" : ""}`} data-density={compact ? "compact" : "normal"} tabIndex={0} aria-busy={carregandoContexto || undefined} aria-label="Grade de frequência com rolagem horizontal">
+        <ErpGridProvider rowIds={rowIdsAll} colKeys={colKeysAll} onPaste={handlePaste} onQuickLaunch={canEdit && !isGlobalView ? atalhoLancamento : undefined}>
           <table>
+            <caption className="sr-only">
+              Folha de frequência de profissionais contratados, com dados cadastrais, lançamentos, conta bancária, observações e status das linhas.
+            </caption>
             <thead>
               <tr>
-                <th className="erp-sticky" style={{ width: 40, textAlign: "center", left: L.num }}>
+                <th scope="col" className="erp-sticky frequency-grid-header-base" style={{ width: 40, textAlign: "center", left: L.num }}>
                   Nº
                 </th>
-                <th
+                <th scope="col"
                   className="erp-sticky"
                   style={{ width: 96, textAlign: "center", left: L.matricula }}
                 >
                   Matrícula
                 </th>
-                <th className="erp-sticky" style={{ width: 240, textAlign: "left", left: L.nome }}>
+                <th scope="col" className={`erp-sticky erp-sticky-primary ${compact ? "erp-sticky-last" : ""} frequency-grid-header-base`} style={{ width: 240, textAlign: "left", left: L.nome }}>
+                  <SelecaoVisiveisCheckbox
+                    totalVisiveis={visiveisEditaveis.length}
+                    totalSelecionados={visiveisEditaveis.filter((id) => selecionados.has(id)).length}
+                    disabled={!canEdit || isGlobalView}
+                    onToggleTodos={(selecionar) => setSelecionados(selecionar ? new Set(visiveisEditaveis) : new Set())}
+                  />
                   Nome
                 </th>
-                <th
-                  className="erp-sticky erp-sticky-last"
+{!compact && (<>                <th scope="col"
+                  className="erp-sticky erp-sticky-last frequency-grid-header-base"
                   style={{ textAlign: "center", width: 120, left: L.cpf }}
                 >
                   CPF
                 </th>
-                <th style={{ textAlign: "left", minWidth: 140 }}>Cargo</th>
-                <th style={{ textAlign: "left", minWidth: 140 }}>Lotação</th>
-                <th style={{ textAlign: "center", width: 48 }}>Dias</th>
-                <th style={{ textAlign: "center", width: 48 }}>Faltas</th>
-                <th style={{ textAlign: "center", width: 48 }}>ATT</th>
-                <th style={{ textAlign: "center", width: 48 }}>HE 50%</th>
-                <th style={{ textAlign: "center", width: 48 }}>HE 100%</th>
-                <th style={{ textAlign: "center", width: 48 }}>ADN</th>
-                <th style={{ textAlign: "center", width: 48 }}>Plantões</th>
-                <th style={{ textAlign: "center", width: 48 }}>Sobreavisos</th>
-                <th style={{ textAlign: "center", width: 48 }}>Incentivo</th>
-                <th style={{ textAlign: "left", minWidth: 200, whiteSpace: "nowrap" }}>Conta</th>
-                <th style={{ textAlign: "center", width: 96 }}>Observações</th>
-                <th style={{ textAlign: "center", width: 110 }}>Status</th>
+</>)}
+{!compact && (<>                <th scope="col" className="frequency-grid-header-base text-xs" style={{ textAlign: "left", minWidth: 120 }}>Cargo</th>
+                <th scope="col" className="text-xs" style={{ textAlign: "left", minWidth: 120 }}>Lotação</th>
+</>)}
+                {CONTRATADOS_LAUNCH_COLUMNS.map((column) => (
+                  <th scope="col" key={column.key} className="frequency-grid-header-entry px-1 text-xs leading-tight" style={{ textAlign: "center", width: 48 }}>
+                    {column.header}
+                  </th>
+                ))}
+{!compact && (<>                <th scope="col" className="frequency-grid-header-base text-xs" style={{ textAlign: "left", minWidth: 168, whiteSpace: "nowrap" }}>Conta</th>
+                <th scope="col" className="frequency-grid-header-base text-xs" style={{ textAlign: "center", width: 112 }}>Observações</th>
+</>)}
+                <th scope="col" className="frequency-grid-header-base text-xs" style={{ textAlign: "center", width: 104 }}>Status</th>
               </tr>
             </thead>
             <ErpTbody>
-              {isFetching && (
+              {folhaComErro && !isFetching && (
                 <tr>
-                  <td colSpan={colCount} className="px-3 py-6 text-center text-muted-foreground">
-                    Carregando…
+                  <td colSpan={colCount} className="frequency-grid-state-cell">
+                    <FrequencyGridState
+                      mode="error"
+                      title={folha ? "Não foi possível atualizar a folha" : "Não foi possível carregar a folha"}
+                      description={folha
+                        ? "A última leitura disponível continua sendo exibida. Tente atualizar novamente."
+                        : "A consulta da folha falhou. Verifique a conexão e tente novamente."}
+                      actionLabel="Tentar novamente"
+                      onAction={() => { void recarregarFolha(); }}
+                    />
                   </td>
                 </tr>
               )}
-              {!isFetching && linhasFinais.length === 0 && (
+              {carregandoContexto && linhasFinais.length === 0 && !folhaComErro && (
                 <tr>
-                  <td colSpan={colCount} className="px-3 py-6 text-center text-muted-foreground">
-                    Nenhum profissional contratado nesta unidade.
+                  <td colSpan={colCount} className="frequency-grid-state-cell">
+                    <FrequencyGridState
+                      mode="loading"
+                      title={folha ? "Atualizando folha..." : "Carregando folha..."}
+                      description="Buscando os lançamentos e profissionais do contexto selecionado."
+                    />
+                  </td>
+                </tr>
+              )}
+              {!carregandoContexto && !isFetching && !folhaComErro && linhasFinais.length === 0 && (
+                <tr>
+                  <td colSpan={colCount} className="frequency-grid-state-cell">
+                    <FrequencyGridState
+                      mode="empty"
+                      filtered={!!unidadeId && !!competenciaId && filtrosAtivos > 0}
+                      title={!unidadeId || !competenciaId
+                        ? "Selecione uma competência e uma unidade"
+                        : filtrosAtivos > 0
+                          ? "Nenhum profissional corresponde aos filtros"
+                          : "Nenhum profissional contratado encontrado"}
+                      description={!unidadeId || !competenciaId
+                        ? "Escolha o contexto no cabeçalho para consultar os lançamentos da folha."
+                        : filtrosAtivos > 0
+                          ? "Ajuste os filtros ou limpe a seleção para voltar a ver os profissionais da folha."
+                          : "Não há profissionais contratados disponíveis nesta competência e unidade."}
+                      actionLabel={filtrosAtivos > 0 ? "Limpar filtros" : undefined}
+                      onAction={filtrosAtivos > 0 ? limparFiltros : undefined}
+                    />
                   </td>
                 </tr>
               )}
@@ -1846,33 +2280,69 @@ export function FrequenciasContratadosPage() {
                 const l = linhas[p.id];
                 if (!l) return null;
                 const lot = lotacaoDe(conf);
-                return <LinhaContratadoRow key={p.id} it={it} conf={conf} l={l}
+                return <LinhaContratadoRow key={`${p.id}::${(it.linha as any)?.id ?? (it as any).frequencia_id ?? (it.linha as any)?.frequencia_id ?? "sem-folha"}::${p.unidade_id ?? p.setor_id ?? ""}`} it={it} conf={conf} l={l}
                   ro={readonlyLinha(l, it.profissional.setor_id)} idx={idx} lotacaoLabel={lot?.label} lotacaoFull={lot?.full}
-                  openDossie={openDossie} updateCampo={updateCampo} />;
+                  openDossie={openDossie} updateCampo={updateCampo}
+                  digitarCampoNumerico={digitarCampoNumerico} confirmarCampoNumerico={confirmarCampoNumerico}
+                  compact={compact} frequenciaAprovada={statusAprovado(folhaStatusUnificado)} linhasRevisadas={linhasRevisadas}
+                  selecionado={selecionados.has(p.id)} onToggleSelecionado={toggleSelecionado} destaqueBusca={busca} />;
               })}
             </ErpTbody>
             <tfoot>
               <tr>
                 <td className="erp-sticky" style={{ width: 40, left: L.num }}></td>
                 <td className="erp-sticky" style={{ width: 96, left: L.matricula }}></td>
-                <td className="erp-sticky" style={{ width: 240, left: L.nome }}>
+                <td className={`erp-sticky erp-sticky-primary ${compact ? "erp-sticky-last" : ""}`} style={{ width: 240, left: L.nome }}>
                   Totais
                 </td>
-                <td className="erp-sticky erp-sticky-last" style={{ width: 120, left: L.cpf }}></td>
-                <td colSpan={2}></td>
+                {!compact && (
+                  <>
+                    <td className="erp-sticky erp-sticky-last" style={{ width: 120, left: L.cpf }}></td>
+                    <td colSpan={2}></td>
+                  </>
+                )}
                 {CAMPOS_NUM.map((c) => (
                   <td key={c} className="text-center font-mono">
                     {(totCampo[c] ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
                   </td>
                 ))}
-                <td></td>
-                <td></td>
+                {!compact && (
+                  <>
+                    <td></td>
+                    <td></td>
+                  </>
+                )}
                 <td></td>
               </tr>
             </tfoot>
           </table>
         </ErpGridProvider>
       </div>
+
+      <section className="frequency-grid-footer-summary" aria-label="Resumo e inconsistências da folha">
+        <div className="frequency-grid-footer-context">
+          <span className="frequency-section-eyebrow">Resumo operacional</span>
+          <p className="frequency-section-description" aria-live="polite">
+            {carregandoContexto
+              ? linhasFinais.length > 0
+                ? `Atualizando… leitura anterior com ${linhasFinais.length} de ${linhasConferencia.length} profissionais na grade.`
+                : "Atualizando profissionais da grade…"
+              : `${linhasFinais.length} de ${linhasConferencia.length} profissionais na grade, considerando os filtros atuais.`}
+          </p>
+        </div>
+        <div className="frequency-quality-row">
+          <InconsistenciasPanel rows={rowsConf} onGoto={focarLinha} />
+          <ResumoDiasFaltasAtt
+          totais={{ dias: totCampo.dias_trabalhados ?? 0, faltas: totCampo.dias_falta ?? 0, att: totCampo.atestado ?? 0 }}
+          selecionado={(() => {
+            if (!selectedRowId) return null;
+            const l = linhas[selectedRowId]; const p = rowsConf.find((r) => r.id === selectedRowId);
+            if (!l || !p) return null;
+            return { nome: p.nome ?? "—", valores: { dias: Number(l.dias_trabalhados ?? 0), faltas: Number(l.dias_falta ?? 0), att: Number(l.atestado ?? 0) } };
+          })()}
+          />
+        </div>
+      </section>
 
       <p className="text-xs text-muted-foreground">
         A coluna <strong>Conta</strong> (Banco / AG / CC) e <strong>CPF</strong> são somente leitura
@@ -1881,10 +2351,38 @@ export function FrequenciasContratadosPage() {
       </p>
 
       <ProfissionalEdicaoModal
+        navigation={professionalNavigation}
+        canViewProfile={has("profissional.visualizar")}
         prof={dossieProf}
         linha={dossieProf ? linhas[dossieProf.id] : undefined}
         open={dossieOpen}
         onOpenChange={setDossieOpen}
+        onBeforeClose={async () => {
+          const saved = await autosaveRef.current.flush();
+          if (!saved) toast.error("Não foi possível confirmar o salvamento. O modal foi mantido aberto para proteger os lançamentos.");
+          return saved;
+        }}
+        historySlot={has("profissional.visualizar") && dossieProf && profissionalHistorico ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/25 px-3 py-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-foreground">Histórico funcional</p>
+                <p className="text-xs text-muted-foreground">Consulte as últimas competências sem sair da edição atual.</p>
+              </div>
+              <Button type="button" size="sm" variant="outline" onClick={() => setDossieHistoricoOpen(true)}>
+                Consultar histórico
+              </Button>
+            </div>
+            <FrequencyProfessionalDossier
+              professional={profissionalHistorico}
+              open={dossieHistoricoOpen}
+              onOpenChange={setDossieHistoricoOpen}
+              competenciaId={competenciaId}
+              competenciaLabel={competenciaLabelDossie}
+              currentStatuses={itemDossie ? [statusAtualHistorico] : []}
+            />
+          </>
+        ) : null}
         canEdit={podeEditarDadosDossie}
         canEditStatus={podeEditarFluxoDossie}
         canEditSituacao={podeEditarFluxoDossie}
@@ -1912,7 +2410,11 @@ export function FrequenciasContratadosPage() {
         ]}
         onChangeCampo={(campo, valor) => {
           if (!dossieProf || !podeEditarDadosDossie) return;
-          updateCampo(dossieProf.id, campo as keyof LinhaState, valor);
+          if (campo === "observacoes") {
+            updateCampo(dossieProf.id, campo as keyof LinhaState, valor);
+          } else {
+            digitarCampoNumerico(dossieProf.id, campo as keyof LinhaState, valor);
+          }
         }}
         onSave={async () => {
           if (!podeEditarDadosDossie) return;
@@ -1942,12 +2444,24 @@ export function FrequenciasContratadosPage() {
         onOpenChange={setEnviarAberto}
         competenciaId={competenciaId}
         unidadeId={unidadeId}
+        unidadeNome={isGlobalView ? "Todas as unidades" : unidadeSel?.nome ?? "Unidade não identificada"}
+        competenciaLabel={compSel ? `${String(compSel.mes).padStart(2, "0")}/${compSel.ano}` : "Competência não identificada"}
+        setorNome={
+          setorFilter.length === 1 && setorFilter.length !== (setoresOpts?.length ?? 0)
+            ? setoresOpts?.find((setor: any) => String(setor.id) === setorFilter[0])?.nome ?? "Setor selecionado"
+            : setorFilter.length > 1 && setorFilter.length !== (setoresOpts?.length ?? 0)
+              ? `${setorFilter.length} setores selecionados`
+              : "Todos os setores"
+        }
         folha="contratados"
         statusLinha={folhaStatusUnificado}
+         isRetificacao={emRetificacao(folhaStatusUnificado)}
+        retificacaoProgresso={progressoRetificacao}
         setorId={setorFilter.length === 1 && setorFilter.length !== (setoresOpts?.length ?? 0) ? setorFilter[0] : null}
         enviando={mEnviar.isPending}
         onConfirm={() => mEnviar.mutate()}
         profissionaisSemDias={profissionaisSemDias}
+        linhasConferencia={linhasConferenciaPreEnvio}
         setoresEnvio={consolidacaoSetorial.ativo && consolidacaoSetorial.temSetores ? (retificacaoLiberada ? consolidacaoSetorial.setoresEnvio.filter(s => emRetificacao(s.status)) : consolidacaoSetorial.setoresEnvio) : undefined}
       />
     </div>

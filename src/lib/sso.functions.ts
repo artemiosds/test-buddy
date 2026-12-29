@@ -3,7 +3,10 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { SignJWT, jwtVerify } from "jose";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { verificarPermissaoMaster } from "./sistemas-externos-admin.functions";
+import {
+  verificarPermissaoMaster,
+  verificarPermissaoConfiguracao,
+} from "./sistemas-externos-admin.functions";
 
 export const testarConfiguracaoSSO = createServerFn({ method: "POST" })
   .inputValidator((data) =>
@@ -386,7 +389,9 @@ export const gerarTokenSSO = createServerFn({ method: "POST" })
 
     // 6. Preparar Payload
     const now = Math.floor(Date.now() / 1000);
-    const exp = now + (sistema.expiracao || 300);
+    // P0 28/12/2026: token de abertura imediata, expiração curta (teto 120s),
+    // entregue no fragmento pelo cliente — nunca em query nem em log.
+    const exp = now + Math.min(sistema.expiracao || 120, 120);
 
     const payload: any = {
       sub: user?.id,
@@ -436,7 +441,6 @@ export const gerarTokenSSO = createServerFn({ method: "POST" })
     let token = "";
     try {
       // O normalizedSecret já foi tratado no início do handler
-      console.log(`[SSO][${correlationId}] Assinando com HS256. Secret size: ${normalizedSecret.length}`);
       
       const secretKey = new TextEncoder().encode(normalizedSecret);
       const alg = "HS256"; 
@@ -455,7 +459,7 @@ export const gerarTokenSSO = createServerFn({ method: "POST" })
       }
 
       token = await jwtSigner.sign(secretKey);
-      console.log(`[SSO][${correlationId}] Token gerado: ${token}`);
+      // Nunca registrar o token em log.
     } catch (e: any) {
       await supabaseAdmin.from("audit_log").insert({
         tabela: "sistemas_externos",
@@ -497,6 +501,12 @@ export const gerarTokenSSO = createServerFn({ method: "POST" })
 export const getSSOMetrics = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
+    const podeVer = await verificarPermissaoConfiguracao(
+      context.userId,
+      context.claims?.email,
+      ["sistema.administrar", "configuracao.editar"],
+    );
+    if (!podeVer) throw new Error("Sem permissão para a auditoria SSO.");
     // 1. Total sistemas conectados
     const { count: totalSistemas } = await supabaseAdmin
       .from("sistemas_externos")
@@ -539,7 +549,14 @@ export const getSSOLogs = createServerFn({ method: "GET" })
     }).parse(data),
   )
   .middleware([requireSupabaseAuth])
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const podeVer = await verificarPermissaoConfiguracao(
+      context.userId,
+      context.claims?.email,
+      ["sistema.administrar", "configuracao.editar"],
+    );
+    if (!podeVer) throw new Error("Sem permissão para a auditoria SSO.");
+
     let query = supabaseAdmin
       .from("audit_log")
       .select(`*`)
@@ -575,13 +592,38 @@ export const getSSOLogs = createServerFn({ method: "GET" })
         id: log.id,
         timestamp: log.ocorrido_em,
         usuario: u?.nome_completo || log.usuario_email || "Sistema",
-        cpf: "-", // CPF não disponível na tabela usuários, buscar se necessário via profissionais
         sistemaDestino: (log.contexto as any)?.sistemaNome || "SSO",
         ip: log.ip,
         dispositivo: log.user_agent,
         resultado: (log.contexto as any)?.success ? "Sucesso" : "Falha",
-        detalhes: log.contexto,
+        // P0 28/12/2026: auditoria sem CPF integral nem segredo no contexto.
+        detalhes: sanitizarContextoAuditoria(log.contexto),
         operacao: log.operacao
       };
     });
   });
+
+/**
+ * Remove CPF integral e qualquer segredo do contexto de auditoria antes de
+ * devolver ao navegador (registros antigos podem conter esses campos).
+ */
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+function sanitizarContextoAuditoria(valor: unknown): JsonValue {
+  if (Array.isArray(valor)) return valor.map(sanitizarContextoAuditoria);
+  if (valor && typeof valor === "object") {
+    const saida: { [key: string]: JsonValue } = {};
+    for (const [chave, v] of Object.entries(valor as Record<string, unknown>)) {
+      if (/cpf|private_?key|secret|token/i.test(chave)) continue;
+      saida[chave] = sanitizarContextoAuditoria(v);
+    }
+    return saida;
+  }
+  if (typeof valor === "string") {
+    return valor.replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, "***.***.***-**");
+  }
+  if (typeof valor === "number" || typeof valor === "boolean" || valor === null) {
+    return valor;
+  }
+  return valor === undefined ? null : String(valor);
+}

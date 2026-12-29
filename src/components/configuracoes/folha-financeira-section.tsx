@@ -8,6 +8,7 @@ import { ChevronDown, ChevronRight, Plus, Trash2, Search, RefreshCw, AlertTriang
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { SimuladorFolha } from "./simulador-folha";
+import { FinanceiroHistorico } from "./financeiro-historico";
 import { CargoRegrasDialog } from "./cargo-regras-dialog";
 import { toast } from "sonner";
 import {
@@ -34,6 +35,7 @@ type Props = {
   onSalvar?: () => void;
   salvando?: boolean;
   podeEditar?: boolean;
+  podeAuditar?: boolean;
 };
 
 const toNum = (s: string) => {
@@ -68,7 +70,7 @@ function Bloco({ titulo, children, defaultOpen = false }: { titulo: string; chil
 
 type CargoLista = { id: string; nome: string; carga_horaria_semanal: number | null; nivel: string | null };
 
-export function FolhaFinanceiraSection({ value, onChange, niveisPendentes = {}, onNiveisPendentes, alterado = false, onDescartar, onSalvar, salvando = false, podeEditar = true }: Props) {
+export function FolhaFinanceiraSection({ value, onChange, niveisPendentes = {}, onNiveisPendentes, alterado = false, onDescartar, onSalvar, salvando = false, podeEditar = true, podeAuditar = false }: Props) {
   const set = (patch: Partial<ParametrosFinanceiros>) => onChange({ ...value, ...patch });
   const [busca, setBusca] = useState("");
   const [filtro, setFiltro] = useState<"todos" | "pendentes" | "configurados">("todos");
@@ -178,6 +180,7 @@ export function FolhaFinanceiraSection({ value, onChange, niveisPendentes = {}, 
           <TabsTrigger value="regras">Regras de cálculo</TabsTrigger>
           <TabsTrigger value="tributos">Tributos e descontos</TabsTrigger>
           <TabsTrigger value="simulador">Simulador</TabsTrigger>
+          <TabsTrigger value="historico">Histórico</TabsTrigger>
         </TabsList>
 
         <TabsContent value="visao" forceMount className="space-y-4 data-[state=inactive]:hidden">
@@ -413,6 +416,10 @@ export function FolhaFinanceiraSection({ value, onChange, niveisPendentes = {}, 
 
         <TabsContent value="simulador" forceMount className="data-[state=inactive]:hidden">
           <SimuladorFolha params={value} cargos={cargos} niveisPendentes={niveisPendentes} />
+        </TabsContent>
+
+        <TabsContent value="historico" className="data-[state=inactive]:hidden">
+          <FinanceiroHistorico podeAuditar={podeAuditar} />
         </TabsContent>
       </Tabs>
     </div>

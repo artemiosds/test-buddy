@@ -36,13 +36,11 @@ type Props = {
 };
 
 /**
- * Envoltório padrão para diálogos de criação/edição. Encapsula o cabeçalho,
- * corpo e rodapé com ações primária/secundária, mantendo aparência idêntica
- * ao `Dialog` base.
+ * Diálogo padrão para criação/edição, com cabeçalho e ações persistentes.
+ * O corpo usa rolagem própria para formulários extensos e telas baixas.
  *
- * - Passe `footer` quando precisar de ações totalmente customizadas.
- * - Para diálogos com fluxo multi-step / tabs / lógica condicional de
- *   fechamento, continue usando `Dialog` diretamente.
+ * - Passe footer quando precisar de ações totalmente customizadas.
+ * - Para fluxos multi-step ou fechamento condicional, continue usando Dialog.
  */
 export function FormDialog({
   open,
@@ -64,16 +62,18 @@ export function FormDialog({
       <DialogContent
         className={cn(
           SIZE_CLASS[size],
-          "rounded-xl shadow-[var(--shadow-card-hover)]",
+          "flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden rounded-2xl border-border/80 bg-card shadow-[var(--shadow-card-hover)]",
           contentClassName,
         )}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0 border-b border-border/60 pb-4 pr-8 text-left">
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
-        <div className="space-y-3">{children}</div>
-        <DialogFooter>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 pr-1">
+          <div className="space-y-3">{children}</div>
+        </div>
+        <DialogFooter className="shrink-0 border-t border-border/60 pt-4">
           {footer ?? (
             <>
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>

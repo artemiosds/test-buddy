@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { exportarDetalheCsv, linhasDaVisao, type VisaoOficial } from "./consolidacao-oficial-panel";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 
 const fmt = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 
@@ -63,6 +64,7 @@ export function AlertasComparativoPanel({
   unidadeId?: string | null;
   arquivoBase: string;
 }) {
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [aberto, setAberto] = useState<string | null>(null);
   const linhas = useMemo(() => linhasDaVisao(oficial, visao), [oficial, visao]);
   const alertas = useMemo(() => calcularAlertas(linhas), [linhas]);
@@ -169,7 +171,7 @@ export function AlertasComparativoPanel({
             <DialogDescription>{ativo?.regra.descricao} ({ativo?.linhas.length ?? 0})</DialogDescription>
           </DialogHeader>
           <div className="flex justify-end">
-            <Button variant="outline" onClick={() => ativo && exportarDetalheCsv(`${arquivoBase}-alerta-${ativo.regra.key}`, ativo.linhas)}>
+            <Button variant="outline" disabled={!canExport} title={tituloSemPermissao} onClick={() => ativo && guardExportacao() && exportarDetalheCsv(`${arquivoBase}-alerta-${ativo.regra.key}`, ativo.linhas)}>
               <Download className="mr-2 h-4 w-4" /> CSV
             </Button>
           </div>

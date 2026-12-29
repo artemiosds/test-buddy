@@ -11,6 +11,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
 } from "@/components/ui/dialog";
 import { downloadCsv } from "@/lib/csv-export";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 
 export type VisaoOficial = "consolidado" | "efetivos" | "contratados";
 
@@ -138,6 +139,7 @@ export function ConsolidacaoOficialPanel({
   onVisaoChange: (v: VisaoOficial) => void;
   arquivoBase: string;
 }) {
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [detalhe, setDetalhe] = useState<Metrica | null>(null);
   const [busca, setBusca] = useState("");
   const [setor, setSetor] = useState("all");
@@ -190,8 +192,8 @@ export function ConsolidacaoOficialPanel({
         <Button
           variant="outline"
           size="sm"
-          disabled={loading || !oficial?.linhas.length}
-          onClick={() => exportarDetalheCsv(`${arquivoBase}-${visao}${setor !== "all" ? "-setor" : ""}-detalhado`, linhasVisao)}
+          disabled={!canExport || loading || !oficial?.linhas.length} title={tituloSemPermissao}
+          onClick={() => guardExportacao() && exportarDetalheCsv(`${arquivoBase}-${visao}${setor !== "all" ? "-setor" : ""}-detalhado`, linhasVisao)}
         >
           <Download className="mr-2 h-4 w-4" /> CSV detalhado ({visao})
         </Button>
@@ -315,11 +317,14 @@ export function ConsolidacaoOficialPanel({
             <DialogTitle>{detalhe?.label} — {visao === "consolidado" ? "Consolidado" : visao === "efetivos" ? "Efetivos" : "Contratados"}</DialogTitle>
             <DialogDescription>
               Profissionais com lançamento aprovado que compõem este total ({linhasDetalhe.length}).
+              {linhasDetalhe.length > 1000
+                ? ` A tela mostra os primeiros 1.000; o CSV exporta todos os ${linhasDetalhe.length}.`
+                : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-2">
             <Input placeholder="Buscar profissional, unidade, setor ou matrícula" value={busca} onChange={(e) => setBusca(e.target.value)} />
-            <Button variant="outline" onClick={() => exportarDetalheCsv(`${arquivoBase}-${visao}-${String(detalhe?.key)}`, linhasDetalhe)}>
+            <Button variant="outline" disabled={!canExport} title={tituloSemPermissao} onClick={() => guardExportacao() && exportarDetalheCsv(`${arquivoBase}-${visao}-${String(detalhe?.key)}`, linhasDetalhe)}>
               <Download className="mr-2 h-4 w-4" /> CSV
             </Button>
           </div>

@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useCompetenciaAtiva } from "@/hooks/use-competencia-ativa";
 import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
 import { useUnitScope } from "@/hooks/use-unit-scope";
-import { temAcessoGlobal } from "@/lib/auth-helpers";
+import { aplicarEscopoUnidades, intersectarUnidadeSolicitada, unidadeDentroDoEscopo } from "@/lib/escopo-unidades";
 import {
   STATUS_APROVADAS,
   STATUS_PENDENTES,
@@ -12,9 +12,12 @@ import {
   buildRankingOficial,
   type FrequenciaRow,
 } from "@/lib/analytics-aggregations";
-import { valoresDoFiltroSituacao } from "@/lib/situacao-funcional";
+import { ATIVOS_STATUS, DISPONIVEL_STATUS, expressaoFiltroSituacao } from "@/lib/situacao-funcional";
 import {
-  kpisDaRpc,
+  FERIAS_LP_STATUS,
+  LICENCAS_STATUS,
+  AFASTADOS_STATUS,
+  DESLIGADOS_STATUS,
   kpisDoBreakdown,
   type KpisForcaTrabalho,
   type KpisSituacaoRpc,
@@ -56,14 +59,15 @@ export type RankingRow = {
   total_folhas: number;
 };
 
-export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: number }) {
+export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: number; skipEquipeProfissionais?: boolean }) {
   const { data: competenciaAtiva } = useCompetenciaAtiva();
   const { has: canSee, isLoading: isPermissionsLoading } = usePermissions();
   const { data: userCtx } = useCurrentUser();
-  const { unidadePadraoId, isLoading: isScopeLoading, isGlobal: isScopeGlobal } = useUnitScope();
+  const { unidadePadraoId, isLoading: isScopeLoading, escopo } = useUnitScope();
   
-  const isMaster = !!userCtx?.is_master;
-  const isGlobal = isMaster || isScopeGlobal || temAcessoGlobal(userCtx?.perfil_codigo, userCtx?.is_master);
+  // Escopo tipado único: GLOBAL (MASTER/GESTOR amplo) | UNIDADES (vínculo
+  // restringe, inclusive GESTOR) | NENHUMA (sem vínculo: zero, nunca todas).
+  const isGlobal = escopo.tipo === "GLOBAL";
   const staleTime = options?.staleTime ?? 300_000;
   const gcTime = 1_800_000;
   const competenciaId = (filters.competenciaId ?? competenciaAtiva?.id ?? null) as string | null;
@@ -80,16 +84,15 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .select("id", { head: true, count: "exact" })
         .is("deleted_at", null);
       // MASTER/Global vê global (sem filtro) a menos que selecione uma unidade específica.
-      if (filters.unidadeId) {
-        q.eq("unidade_id", filters.unidadeId);
-      } else if (!isGlobal && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
       if (filters.setorId) q.eq("setor_id", filters.setorId);
       if (filters.cargoId) q.eq("cargo_id", filters.cargoId);
       if (filters.funcaoId) q.eq("funcao_id", filters.funcaoId);
       if (filters.vinculoId) q.eq("vinculo_id", filters.vinculoId);
-      if (filters.status) q.in("status", valoresDoFiltroSituacao(filters.status) as never[]);
+      if (filters.status) {
+        const expressao = expressaoFiltroSituacao([filters.status]);
+        if (expressao) q.or(expressao);
+      }
       const { count, error } = await q;
       if (error) throw error;
       return count ?? 0;
@@ -108,17 +111,13 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .is("deleted_at", null)
         .eq("status", "ativa");
       
-      if (filters.unidadeId) {
-        q = q.eq("id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q = q.in("id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "id", escopo, filters.unidadeId);
       
       const { count, error } = await q;
       if (error) throw error;
       return count ?? 0;
     },
-    enabled: true,
+    enabled: enabled,
   });
 
   const totalSetores = useQuery({
@@ -131,11 +130,7 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .select("id", { count: "exact", head: true })
         .is("deleted_at", null);
       
-      if (filters.unidadeId) {
-        q = q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
       
       const { count, error } = await q;
       if (error) throw error;
@@ -186,17 +181,13 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .is("deleted_at", null)
         .in("status", ["aberta", "em_analise", "aguardando_resposta", "respondida", "reaberta"]);
 
-      if (filters.unidadeId) {
-        q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
 
       const { count, error } = await q;
       if (error) throw error;
       return count ?? 0;
     },
-    enabled: !isPermissionsLoading,
+    enabled: !isPermissionsLoading && !!userCtx,
   });
 
   const summaryQuery = useQuery({
@@ -206,8 +197,11 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
     queryFn: async () => {
       if (!competenciaId) return null;
       
-      // Determina a unidade efetiva para o filtro
-      const effectiveUnitId = filters.unidadeId || (!isGlobal ? unidadePadraoId : undefined);
+      // Unidade pedida fora do escopo (ou NENHUMA): não chama a RPC.
+      if (escopo.tipo === "NENHUMA") return null;
+      if (filters.unidadeId && !unidadeDentroDoEscopo(escopo, filters.unidadeId)) return null;
+      const solicitada = intersectarUnidadeSolicitada(escopo, filters.unidadeId);
+      const effectiveUnitId = solicitada || (!isGlobal ? unidadePadraoId : undefined);
       
       const { data, error } = await supabase.rpc("get_dashboard_summary", {
         p_competencia_id: competenciaId,
@@ -229,14 +223,59 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         };
       };
     },
-    enabled: !!competenciaId && !isPermissionsLoading,
+    enabled: !!competenciaId && !isPermissionsLoading && !!userCtx,
+  });
+
+  // A RPC de resumo depende de uma competência. Quando há filtro cadastral
+  // detalhado ou não existe competência ativa, usamos as contagens exatas
+  // abaixo, mantendo o predicado institucional e o escopo de unidade.
+  const usaFiltroDetalhado = !!(filters.setorId || filters.cargoId || filters.funcaoId || filters.vinculoId);
+  const kpisPorFiltroDetalhado = useQuery({
+    queryKey: ["analytics", "kpis-situacao-filtrados", filters, isGlobal],
+    staleTime,
+    gcTime,
+    enabled: enabled && (usaFiltroDetalhado || !competenciaId),
+    queryFn: async (): Promise<KpisForcaTrabalho> => {
+      const contar = async (situacoes?: readonly string[], expandirGrupos = true) => {
+        let q = supabase
+          .from("profissionais")
+          .select("id", { head: true, count: "exact" })
+          .is("deleted_at", null);
+        if (filters.secretariaId) q = q.eq("secretaria_id", filters.secretariaId);
+        aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
+        if (filters.setorId) q = q.eq("setor_id", filters.setorId);
+        if (filters.cargoId) q = q.eq("cargo_id", filters.cargoId);
+        if (filters.funcaoId) q = q.eq("funcao_id", filters.funcaoId);
+        if (filters.vinculoId) q = q.eq("vinculo_id", filters.vinculoId);
+        if (situacoes?.length) {
+          const expressao = expressaoFiltroSituacao(situacoes, expandirGrupos);
+          if (expressao) q = q.or(expressao);
+        }
+        const { count, error } = await q;
+        if (error) throw error;
+        return count ?? 0;
+      };
+
+      const [total, ativos, disponiveis, feriasLicencaPremio, licencas, afastados, desligados] =
+        await Promise.all([
+          contar(),
+          contar(ATIVOS_STATUS, true),
+          contar(DISPONIVEL_STATUS, false),
+          contar(FERIAS_LP_STATUS, true),
+          contar(LICENCAS_STATUS, true),
+          contar(AFASTADOS_STATUS, true),
+          contar(DESLIGADOS_STATUS, true),
+        ]);
+
+      return { total, ativos, disponiveis, feriasLicencaPremio, licencas, afastados, desligados };
+    },
   });
 
   const frequenciasAggregated = useQuery({
     queryKey: ["analytics", "frequencias-aggregated", competenciaId, filters.unidadeId, filters.tipo],
     staleTime,
     gcTime,
-    enabled: !!competenciaId && !isPermissionsLoading,
+    enabled: !!competenciaId && !isPermissionsLoading && !!userCtx,
     queryFn: () => getAggregatedFrequencies({
       competenciaId,
       unidadeId: filters.unidadeId || undefined,
@@ -264,17 +303,13 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
     queryKey: ["analytics", "integridade", filters.unidadeId],
     staleTime,
     gcTime,
-    enabled: !isPermissionsLoading,
+    enabled: !isPermissionsLoading && !!userCtx,
     queryFn: async () => {
       let q = supabase
         .from("v_integridade_profissionais")
         .select("*");
       
-      if (filters.unidadeId) {
-        q = q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
 
       const { data, error } = await q;
       if (error) throw error;
@@ -313,11 +348,7 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .from("v_integridade_profissionais")
         .select("*");
       
-      if (filters.unidadeId) {
-        q = q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
 
       const { data, error } = await q.limit(1000);
       if (error) throw error;
@@ -344,13 +375,8 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .is("gestor_id", null)
         .is("responsavel_nome", null);
 
-      if (filters.unidadeId) {
-        qUnidades = qUnidades.eq("id", filters.unidadeId);
-        qSetores = qSetores.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        qUnidades = qUnidades.in("id", userCtx.unidades as string[]);
-        qSetores = qSetores.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(qUnidades, "id", escopo, filters.unidadeId);
+      aplicarEscopoUnidades(qSetores, "unidade_id", escopo, filters.unidadeId);
 
       const [unidadesSemGestorRes, setoresSemRespRes] = await Promise.all([
         qUnidades,
@@ -364,7 +390,7 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         setoresVazios: 0,
       };
     },
-    enabled: !isPermissionsLoading,
+    enabled: !isPermissionsLoading && !!userCtx,
   });
 
   const rhKpis = summaryQuery.data?.rh_kpis || {
@@ -394,10 +420,14 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
    * competência ainda não resolveu, derivamos do breakdown.
    */
   const kpisSituacao: { data: KpisForcaTrabalho; isLoading: boolean } = {
-    data: summaryQuery.data?.kpis_situacao
-      ? kpisDaRpc(summaryQuery.data.kpis_situacao)
+    // Painéis de cargo/função/setor/vínculo usam contagens exatas do filtro.
+    // Os demais painéis derivam do breakdown detalhado retornado pela RPC.
+    data: usaFiltroDetalhado || !competenciaId
+      ? kpisPorFiltroDetalhado.data ?? kpisDoBreakdown(undefined)
       : kpisDoBreakdown(summaryQuery.data?.status_breakdown),
-    isLoading: summaryQuery.isLoading,
+    isLoading: usaFiltroDetalhado || !competenciaId
+      ? kpisPorFiltroDetalhado.isLoading
+      : summaryQuery.isLoading,
   };
 
 
@@ -458,15 +488,17 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
     ],
     staleTime,
     gcTime,
-    enabled: !!previousCompetenciaId.data && !isPermissionsLoading,
+    enabled: !!previousCompetenciaId.data && !isPermissionsLoading && !!userCtx,
     queryFn: async () => {
-      const { data, error } = await supabase
+      const q = supabase
         .from("frequencias")
         .select(
           "status, total_profissionais, total_faltas, total_horas_extras, competencia_unidades!inner(unidade_id)",
         )
         .is("deleted_at", null)
         .eq("competencia_unidades.competencia_id", previousCompetenciaId.data as string);
+      aplicarEscopoUnidades(q, "competencia_unidades.unidade_id", escopo, filters.unidadeId);
+      const { data, error } = await q;
       if (error) throw error;
       return (data ?? []) as any[];
     },
@@ -481,18 +513,14 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
     ],
     staleTime,
     gcTime,
-    enabled: !!previousCompetenciaId.data && !isPermissionsLoading,
+    enabled: !!previousCompetenciaId.data && !isPermissionsLoading && !!userCtx,
     queryFn: async () => {
       const q = supabase
         .from("pendencias")
         .select("id", { count: "exact", head: true })
         .is("deleted_at", null)
         .eq("competencia_id", previousCompetenciaId.data as string);
-      if (filters.unidadeId) {
-        q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
       const { count, error } = await q;
       if (error) throw error;
       return count ?? 0;
@@ -512,17 +540,13 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .is("deleted_at", null)
         .order("nome_completo")
         .limit(1000);
-      if (filters.unidadeId) {
-        q = q.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        q = q.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(q, "unidade_id", escopo, filters.unidadeId);
       if (filters.cargoId) q = q.eq("cargo_id", filters.cargoId);
       const { data, error } = await q;
       if (error) throw error;
       return (data ?? []) as any[];
     },
-    enabled: !isPermissionsLoading,
+    enabled: !isPermissionsLoading && !!userCtx && !options?.skipEquipeProfissionais,
   });
 
   const distribuicaoSetor = useQuery({
@@ -538,6 +562,7 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
           cpf,
           unidade_id, 
           setor_id, 
+          status,
           situacao_funcional,
           unidades(id, nome, sigla), 
           setores!profissionais_setor_id_fkey(id, nome, status),
@@ -548,11 +573,7 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         .not("unidade_id", "is", null)
         .limit(10000);
       
-      if (filters.unidadeId) {
-        qProf = qProf.eq("unidade_id", filters.unidadeId);
-      } else if (!isMaster && userCtx?.unidades && Array.isArray(userCtx.unidades) && userCtx.unidades.length > 0) {
-        qProf = qProf.in("unidade_id", userCtx.unidades as string[]);
-      }
+      aplicarEscopoUnidades(qProf, "unidade_id", escopo, filters.unidadeId);
       
       let qSectors = supabase
         .from("setores")
@@ -622,10 +643,31 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
         raw: { professionals, sectors }
       };
     },
-    enabled: !isPermissionsLoading,
+    enabled: !isPermissionsLoading && !!userCtx,
   });
 
+  const analyticsQueries = [
+    totalProfessionals,
+    totalUnidades,
+    totalSetores,
+    totalCargos,
+    totalFuncoes,
+    pendencias,
+    summaryQuery,
+    kpisPorFiltroDetalhado,
+    frequenciasAggregated,
+    integridade,
+    alertas,
+    previousCompetenciaId,
+    frequenciasAnterior,
+    pendenciasAnterior,
+    equipeProfissionais,
+    distribuicaoSetor,
+  ];
+  const hasError = analyticsQueries.some((query) => query.isError);
+
   return {
+    hasError,
     totalProfessionals,
     totalUnidades,
     totalSetores,
@@ -657,12 +699,20 @@ export function useAnalytics(filters: AnalyticsFilters, options?: { staleTime?: 
       summary.isLoading ||
       frequenciasAggregated.isLoading,
     refetch: async () => {
-      await Promise.all([
-        totalProfessionals.refetch(),
-        totalUnidades.refetch(),
-        summary.refetch(),
-        frequenciasAggregated.refetch()
-      ]);
+      const failedQueries = analyticsQueries.filter((query) => query.isError);
+      const queriesToRefresh = failedQueries.length
+        ? failedQueries
+        : [
+            totalProfessionals,
+            totalUnidades,
+            ...(enabled ? [totalSetores] : []),
+            ...( !isPermissionsLoading ? [totalCargos, totalFuncoes, pendencias, integridade, alertas] : []),
+            ...(competenciaId ? [summaryQuery, frequenciasAggregated, previousCompetenciaId] : []),
+            ...(enabled && (usaFiltroDetalhado || !competenciaId) ? [kpisPorFiltroDetalhado] : []),
+            ...(enabled && !options?.skipEquipeProfissionais ? [equipeProfissionais] : []),
+            ...(enabled ? [distribuicaoSetor] : []),
+          ];
+      await Promise.all(queriesToRefresh.map((query) => query.refetch()));
     },
     competenciaId
   };

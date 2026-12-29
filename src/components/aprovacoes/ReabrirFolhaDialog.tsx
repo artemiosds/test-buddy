@@ -50,29 +50,55 @@ export function ReabrirFolhaDialog({
 
   return (
     <Dialog open={!!freqId} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Reabrir folha aprovada para retificação</DialogTitle>
-          <DialogDescription>
+      <DialogContent className="rounded-2xl sm:max-w-[560px]">
+        <DialogHeader className="pr-7">
+          <DialogTitle className="text-base font-semibold sm:text-lg">
+            Reabrir folha aprovada para retificação
+          </DialogTitle>
+          <DialogDescription className="leading-relaxed">
             {titulo ? `${titulo}. ` : ""}A folha voltará para "Em análise" e os campos serão liberados
             para correção. Será preciso aprovar novamente — o resumo financeiro será atualizado
             nessa nova aprovação, mantendo o histórico anterior.
           </DialogDescription>
         </DialogHeader>
-        <Textarea
-          value={motivo}
-          onChange={(e) => setMotivo(e.target.value)}
-          placeholder="Motivo da retificação (obrigatório, registrado na trilha de auditoria)"
-          rows={4}
-        />
-        <p className="text-xs text-muted-foreground">
-          Mínimo de {MOTIVO_REABERTURA_MIN} caracteres.
-        </p>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={enviando}>
+
+        <div className="space-y-2">
+          <label htmlFor="motivo-reabertura-folha" className="text-sm font-medium text-foreground">
+            Motivo da reabertura <span className="text-destructive">*</span>
+          </label>
+          <Textarea
+            id="motivo-reabertura-folha"
+            value={motivo}
+            onChange={(e) => setMotivo(e.target.value)}
+            placeholder="Descreva o motivo da retificação. Este texto ficará registrado na trilha de auditoria."
+            rows={4}
+            className="min-h-28 resize-y rounded-xl leading-relaxed"
+            aria-required="true"
+            aria-invalid={motivo.trim().length > 0 && !valido}
+            aria-describedby="ajuda-motivo-reabertura"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <p id="ajuda-motivo-reabertura" className="text-xs leading-relaxed text-muted-foreground">
+              Mínimo de {MOTIVO_REABERTURA_MIN} caracteres, desconsiderando espaços nas extremidades.
+            </p>
+            <span
+              className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              aria-live="polite"
+            >
+              {motivo.trim().length}/{MOTIVO_REABERTURA_MIN} caracteres mínimos
+            </span>
+          </div>
+        </div>
+
+        <DialogFooter className="gap-2 border-t border-border/60 pt-3 sm:gap-2">
+          <Button variant="outline" className="h-10 rounded-lg" onClick={onClose} disabled={enviando}>
             Cancelar
           </Button>
-          <Button onClick={confirmar} disabled={!valido || enviando}>
+          <Button
+            className="h-10 rounded-lg"
+            onClick={confirmar}
+            disabled={!valido || enviando}
+          >
             {enviando ? "Reabrindo..." : "Reabrir folha"}
           </Button>
         </DialogFooter>

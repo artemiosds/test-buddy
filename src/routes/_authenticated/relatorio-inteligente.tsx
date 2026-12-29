@@ -1,7 +1,6 @@
 import { useFolhaFinanceiraParams } from "@/hooks/use-folha-financeira";
 import { useFolhaCompetenciaAtiva } from "@/hooks/use-folha-competencia-ativa";
 import { aplicarCascataSalarial } from "@/lib/relatorio-inteligente/salario-cascata";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 /**
  * Gerador Corporativo de Relatórios Gerenciais.
  * Wizard: Conteúdo → Campos → Filtros → Ordenação → Prévia → Exportar.
@@ -10,7 +9,7 @@ import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState, useEffect } from "react";
 import { cargoNoGrupo, type GrupoAssistencial } from "@/lib/cargo-categorias";
-import { useCurrentUser } from "@/hooks/use-permissions";
+import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 import {
   Sparkles,
   Check,
@@ -54,7 +53,16 @@ import { toast } from "sonner";
 
 import { useGerencial } from "@/hooks/use-gerencial";
 import { useProfissionaisLista } from "@/hooks/use-profissionais-lista";
-import { CATALOG, PRESETS, defaultFields, findBlock } from "@/lib/relatorio-inteligente/catalog";
+import {
+  CATALOG,
+  PRESETS,
+  catalogoPermitido,
+  defaultFields,
+  findBlock,
+  findBlockPermitido,
+  sanitizarBlocks,
+} from "@/lib/relatorio-inteligente/catalog";
+import { podeDadosSalariais } from "@/lib/relatorios-permissoes";
 import type {
   BlockConfig,
   ChartSpec,
@@ -110,7 +118,7 @@ import { Star, StarOff, Save, FolderOpen, History, Trash2, Upload, FileDown } fr
 import { z } from "zod";
 
 export const Route = createFileRoute("/_authenticated/relatorio-inteligente")({ 
-  errorComponent: ErrorComponent,
+  
   component: RelatorioInteligenteWrapper,
   pendingComponent: () => (
     <div className="flex h-screen items-center justify-center">
@@ -140,8 +148,23 @@ export function RelatorioInteligentePage({ mode: modeProp, initialFilters: filte
     return filtersProp || search?.filtrosAvancados;
   }, [filtersProp, search]);
 
+  // Modo salarial (salarios/salarial_rapido) exige permissão de dado salarial;
+  // os demais modos seguem com relatorio.visualizar.
+  const isSalarialMode = mode === "salarios" || mode === "salarial_rapido";
   return (
-    <PermissionGate permission="relatorio.visualizar">
+    <PermissionGate
+      {...(isSalarialMode
+        ? { anyOf: ["piso.visualizar", "profissional.dados_salariais"] }
+        : { permission: "relatorio.visualizar" })}
+      fallback={
+        <div className="p-6">
+          <h1 className="text-xl font-semibold mb-2">Acesso negado</h1>
+          <p className="text-muted-foreground">
+            Você não tem permissão para visualizar este relatório.
+          </p>
+        </div>
+      }
+    >
       <div className="space-y-4 p-4">
         <PageHeader
           title={isGlobal ? "⭐ Gerador Corporativo de Relatórios Gerenciais (Secretaria)" : "⭐ Gerador Corporativo de Relatórios Gerenciais (Unidade)"}
@@ -165,6 +188,14 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
   const isSalarialRapido = mode === "salarial_rapido";
   const isSalarios = mode === "salarios";
   const isSalarial = isSalarios || isSalarialRapido;
+  // Bloco salarial e campos salariais/CPF só com permissão salarial, em
+  // qualquer modo (inclusive o comum). Sem ela, o catálogo nem oferece o
+  // bloco/campos e o hook nem busca CPF/salário no banco.
+  const { has, isLoading: permLoading } = usePermissions();
+  const { data: meWizard, isLoading: meLoading } = useCurrentUser();
+  const podeSalarial = podeDadosSalariais({ isMaster: !!meWizard?.is_master, has });
+  const permissoesResolvidas = !permLoading && !meLoading && !!meWizard;
+  const catalogo = useMemo(() => catalogoPermitido(podeSalarial), [podeSalarial]);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(
     isSalarialRapido || isSalarios || mode === "preset" ? 6 : 1
@@ -212,7 +243,9 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
   const [blocks, setBlocks] = useState<BlockConfig[]>(() => {
     if (isSalarialRapido || isSalarios) return salarialBlocks;
     const p = PRESETS[tipo] || PRESETS.executivo;
-    return p.map(defaultBlockCfg).filter(Boolean) as BlockConfig[];
+    return p
+      .map((id) => defaultBlockCfg(id, podeSalarial))
+      .filter(Boolean) as BlockConfig[];
   });
 
   const [textFilter, setTextFilter] = useState("");
@@ -246,6 +279,29 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
     }
   }, [initialFilters]);
 
+  // Ao resolver as permissões, revalida o estado: sem permissão salarial,
+  // bloco/campos salariais e CPF saem da configuração e as faixas salariais
+  // são limpas (ex.: preset montado antes da permissão chegar).
+  useEffect(() => {
+    if (!permissoesResolvidas || podeSalarial) return;
+    setBlocks((prev) => {
+      const { blocks: limpos, removidos } = sanitizarBlocks(prev, false);
+      return removidos.length ? limpos : prev;
+    });
+    setFiltrosAvancados((prev) =>
+      prev.faixaBase.min || prev.faixaBase.max ||
+      prev.faixaBruto.min || prev.faixaBruto.max ||
+      prev.faixaLiquido.min || prev.faixaLiquido.max
+        ? {
+            ...prev,
+            faixaBase: { min: "", max: "" },
+            faixaBruto: { min: "", max: "" },
+            faixaLiquido: { min: "", max: "" },
+          }
+        : prev,
+    );
+  }, [permissoesResolvidas, podeSalarial]);
+
   // Efeito para sincronizar blocos salariais
   useEffect(() => {
     if (isSalarios || isSalarialRapido) {
@@ -259,13 +315,17 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
 
   function escolherTipo(t: TipoRelatorio) {
     setTipo(t);
-    setBlocks(PRESETS[t].map(defaultBlockCfg).filter(Boolean) as BlockConfig[]);
+    setBlocks(
+      PRESETS[t]
+        .map((id) => defaultBlockCfg(id, podeSalarial))
+        .filter(Boolean) as BlockConfig[],
+    );
   }
   function toggleBloco(id: string) {
     setBlocks((prev) =>
       prev.some((b) => b.blockId === id)
         ? prev.filter((b) => b.blockId !== id)
-        : [...prev, defaultBlockCfg(id) ?? { blockId: id, fields: [], sort: null }],
+        : [...prev, defaultBlockCfg(id, podeSalarial) ?? { blockId: id, fields: [], sort: null }],
     );
   }
   function updateBlock(id: string, patch: Partial<BlockConfig>) {
@@ -273,19 +333,39 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
   }
 
   function carregarModelo(m: ModeloSalvo) {
+    // Modelo salvo/importado é revalidado contra a permissão atual: sem
+    // permissão salarial, bloco/campos salariais e CPF não voltam à tela.
+    const { blocks: blocosPermitidos, removidos } = sanitizarBlocks(
+      m.blocks,
+      podeSalarial,
+    );
     setTipo(m.tipo as TipoRelatorio);
-    setBlocks(m.blocks);
+    setBlocks(blocosPermitidos);
     setTextFilter(m.textFilter ?? "");
     setFormato((m.formato as Formato) ?? "pdf");
-    
-    // Suporte a filtros salvos (se houver no JSON)
+
+    // Suporte a filtros salvos (se houver no JSON); faixa salarial só com
+    // permissão salarial.
     if (m.filtrosAvancados) {
-      setFiltrosAvancados(m.filtrosAvancados as any);
+      const filtros = { ...(m.filtrosAvancados as any) };
+      if (!podeSalarial) {
+        filtros.faixaBase = { min: "", max: "" };
+        filtros.faixaBruto = { min: "", max: "" };
+        filtros.faixaLiquido = { min: "", max: "" };
+      }
+      setFiltrosAvancados(filtros);
     }
-    
+
     setModeloAtualId(m.id);
     setModeloAtualNome(m.nome);
-    toast.success(`Modelo "${m.nome}" carregado.`);
+    if (removidos.length) {
+      toast.warning(
+        `Modelo "${m.nome}" carregado sem ${removidos.length} item(ns) que ` +
+          `exigem permissão de dados salariais: ${removidos.join("; ")}.`,
+      );
+    } else {
+      toast.success(`Modelo "${m.nome}" carregado.`);
+    }
   }
 
   return (
@@ -297,6 +377,7 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
           setModeloAtualId(m.id);
           setModeloAtualNome(m.nome);
         }}
+        podeSalarial={podeSalarial}
       />
       {isSalarial && <ProjecaoFinanceiraPanel />}
       {isSalarial && (
@@ -338,15 +419,16 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
       <Stepper step={step} />
       <div className="rounded-lg border bg-card p-4">
         {step === 1 && (
-          <StepConteudo tipo={tipo} setTipo={escolherTipo} blocks={blocks} toggle={toggleBloco} />
+          <StepConteudo tipo={tipo} setTipo={escolherTipo} blocks={blocks} toggle={toggleBloco} catalogo={catalogo} podeSalarial={podeSalarial} />
         )}
-        {step === 2 && <StepCampos blocks={blocks} update={updateBlock} />}
+        {step === 2 && <StepCampos blocks={blocks} update={updateBlock} podeSalarial={podeSalarial} />}
         {step === 3 && (
           <StepFiltros 
             textFilter={textFilter} 
             setTextFilter={setTextFilter}
             filtrosAvancados={filtrosAvancados}
             setFiltrosAvancados={setFiltrosAvancados}
+            podeSalarial={podeSalarial}
           />
         )}
         {step === 4 && <StepOrdenacao blocks={blocks} update={updateBlock} />}
@@ -389,8 +471,8 @@ function Wizard({ mode, initialFilters }: { mode?: string, initialFilters?: any 
   );
 }
 
-function defaultBlockCfg(id: string): BlockConfig | null {
-  const b = findBlock(id);
+function defaultBlockCfg(id: string, podeSalarial: boolean): BlockConfig | null {
+  const b = findBlockPermitido(id, podeSalarial);
   if (!b) return null;
   return { blockId: id, fields: defaultFields(b), sort: null };
 }
@@ -439,22 +521,26 @@ function StepConteudo({
   setTipo,
   blocks,
   toggle,
+  catalogo,
+  podeSalarial,
 }: {
   tipo: TipoRelatorio;
   setTipo: (t: TipoRelatorio) => void;
   blocks: BlockConfig[];
   toggle: (id: string) => void;
+  catalogo: typeof CATALOG;
+  podeSalarial: boolean;
 }) {
   const selecionados = new Set(blocks.map((b) => b.blockId));
   const grupos = useMemo(() => {
     const m = new Map<string, typeof CATALOG>();
-    for (const b of CATALOG) {
+    for (const b of catalogo) {
       const arr = m.get(b.categoria) ?? [];
       arr.push(b);
       m.set(b.categoria, arr);
     }
     return Array.from(m.entries());
-  }, []);
+  }, [catalogo]);
 
   const tipos: { value: TipoRelatorio; label: string }[] = [
     { value: "executivo", label: "Executivo" },
@@ -491,6 +577,12 @@ function StepConteudo({
           ))}
         </div>
       </div>
+      {!podeSalarial && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Bloco de dados salariais e campos de salário/CPF exigem permissão de
+          dados salariais e não aparecem para o seu usuário.
+        </p>
+      )}
       {grupos.map(([grupo, itens]) => (
         <div key={grupo}>
           <div className="mb-1 text-xs font-semibold text-muted-foreground">{grupo}</div>
@@ -524,9 +616,11 @@ function StepConteudo({
 function StepCampos({
   blocks,
   update,
+  podeSalarial,
 }: {
   blocks: BlockConfig[];
   update: (id: string, patch: Partial<BlockConfig>) => void;
+  podeSalarial: boolean;
 }) {
   if (!blocks.length)
     return (
@@ -541,7 +635,7 @@ function StepCampos({
         Etapa 2 · Campos exibidos por bloco
       </h2>
       {blocks.map((cfg) => {
-        const b = findBlock(cfg.blockId);
+        const b = findBlockPermitido(cfg.blockId, podeSalarial);
         if (!b) return null;
         const selecionados = new Set(cfg.fields);
         return (
@@ -613,6 +707,7 @@ function StepFiltros({
   setTextFilter,
   filtrosAvancados,
   setFiltrosAvancados,
+  podeSalarial,
 }: {
   textFilter: string;
   setTextFilter: (v: string) => void;
@@ -626,6 +721,7 @@ function StepFiltros({
     faixaLiquido: { min: string; max: string };
   };
   setFiltrosAvancados: (v: any) => void;
+  podeSalarial: boolean;
 }) {
   const unidades = useUnidadesLookup();
   const cargos = useCargosLookup();
@@ -642,7 +738,7 @@ function StepFiltros({
             Busca textual rápida
           </Label>
           <Input
-            placeholder="Filtra por Nome, CPF, Matrícula..."
+            placeholder={podeSalarial ? "Filtra por Nome, CPF, Matrícula..." : "Filtra por Nome, Matrícula..."}
             value={textFilter}
             onChange={(e) => setTextFilter(e.target.value)}
           />
@@ -707,6 +803,7 @@ function StepFiltros({
               />
             </div>
 
+            {podeSalarial && (
             <div className="mt-2 space-y-2 border-t pt-2">
               <Label className="text-[10px] font-bold uppercase text-muted-foreground">Faixas Salariais (R$)</Label>
               <div className="grid grid-cols-2 gap-2">
@@ -763,6 +860,7 @@ function StepFiltros({
                   </div>
                 </div>
               </div>
+            )}
           </div>
         </div>
       </div>
@@ -863,15 +961,33 @@ function useBuiltBlocks(
   const ger = useGerencial();
   const prof = useProfissionaisLista();
   const finParams = useFolhaFinanceiraParams();
-  const folhaAtiva = useFolhaCompetenciaAtiva(blocks.some((b) => b.blockId === "dados_salariais"));
+  // Defesa em profundidade: mesmo que a configuração traga bloco/campos
+  // salariais (modelo antigo, estado anterior à permissão), sem permissão
+  // salarial eles não são montados, exibidos nem exportados. O hook também
+  // não busca CPF/salário nesse caso.
+  const { has: hasBuilt } = usePermissions();
+  const { data: meBuilt } = useCurrentUser();
+  const podeSalarialBuilt = podeDadosSalariais({
+    isMaster: !!meBuilt?.is_master,
+    has: hasBuilt,
+  });
+  const blocksPermitidos = useMemo(
+    () => sanitizarBlocks(blocks, podeSalarialBuilt).blocks,
+    [blocks, podeSalarialBuilt],
+  );
+  const folhaAtiva = useFolhaCompetenciaAtiva(
+    podeSalarialBuilt && blocksPermitidos.some((b) => b.blockId === "dados_salariais"),
+  );
   const built = useMemo(() => {
     if (!ger.data || !prof.data) return [];
-    
+
     // Memoize the mapping to avoid repeated lookups if somehow this rerenders
-    const profData = prof.data;
+    const profData = prof.data.rows as unknown as Array<
+      Record<string, string | number | null>
+    >;
     const gerData = ger.data;
 
-    return blocks
+    return blocksPermitidos
       .map((cfg) => {
         const b = findBlock(cfg.blockId);
         if (!b) return null;
@@ -879,7 +995,10 @@ function useBuiltBlocks(
         try {
           rows = b.build({
             aggregate: gerData,
-            profissionais: cfg.blockId === "dados_salariais" ? aplicarCascataSalarial(profData, finParams.data, folhaAtiva.data) : profData,
+            profissionais:
+              cfg.blockId === "dados_salariais" && podeSalarialBuilt
+                ? aplicarCascataSalarial(profData, finParams.data, folhaAtiva.data)
+                : profData,
           });
         } catch (e) {
           console.error(`Erro ao buildar bloco ${cfg.blockId}:`, e);
@@ -931,13 +1050,13 @@ function useBuiltBlocks(
             return numVal >= min && numVal <= max;
           };
 
-          if (filtrosAvancados.faixaBase.min || filtrosAvancados.faixaBase.max) {
+          if (podeSalarialBuilt && (filtrosAvancados.faixaBase.min || filtrosAvancados.faixaBase.max)) {
             rows = rows.filter(r => filterRange(r.salario_base || r.valor_piso, filtrosAvancados.faixaBase));
           }
-          if (filtrosAvancados.faixaBruto.min || filtrosAvancados.faixaBruto.max) {
+          if (podeSalarialBuilt && (filtrosAvancados.faixaBruto.min || filtrosAvancados.faixaBruto.max)) {
             rows = rows.filter(r => filterRange(r.salario_bruto || r.valor_bruto || r.remuneracao_bruta, filtrosAvancados.faixaBruto));
           }
-          if (filtrosAvancados.faixaLiquido.min || filtrosAvancados.faixaLiquido.max) {
+          if (podeSalarialBuilt && (filtrosAvancados.faixaLiquido.min || filtrosAvancados.faixaLiquido.max)) {
             rows = rows.filter(r => filterRange(r.salario_liquido || r.valor_liquido || r.remuneracao_liquida, filtrosAvancados.faixaLiquido));
           }
         }
@@ -967,8 +1086,14 @@ function useBuiltBlocks(
       rawRows: Row[];
       grupos: GroupNode[] | null;
     }>;
-  }, [ger.data, prof.data, finParams.data, folhaAtiva.data, blocks, textFilter, filtrosAvancados, isSalarial]);
-  return { built, loading: ger.isLoading || prof.isLoading, error: ger.error };
+  }, [ger.data, prof.data, finParams.data, folhaAtiva.data, blocksPermitidos, textFilter, filtrosAvancados, isSalarial, podeSalarialBuilt]);
+  return {
+    built,
+    loading: ger.isLoading || prof.isLoading,
+    error: ger.error,
+    truncadoProfissionais: !!prof.data?.truncado,
+    limiteProfissionais: prof.data?.limite ?? 5000,
+  };
 }
 
 function StepPrevia({ 
@@ -992,7 +1117,8 @@ function StepPrevia({
   isSalarial?: boolean;
   mode?: string;
 }) {
-  const { built, loading, error } = useBuiltBlocks(blocks, textFilter, filtrosAvancados, isSalarial || mode === "salarial_rapido");
+  const { built, loading, error, truncadoProfissionais, limiteProfissionais } =
+    useBuiltBlocks(blocks, textFilter, filtrosAvancados, isSalarial || mode === "salarial_rapido");
   const ger = useGerencial();
   const indice: IndiceAutomatico | null = useMemo(() => {
     if (!ger.data || !built.length) return null;
@@ -1059,6 +1185,14 @@ function StepPrevia({
           />
         </div>
       </div>
+      {truncadoProfissionais && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          A lista de profissionais atingiu o limite de{" "}
+          {limiteProfissionais.toLocaleString("pt-BR")} registros e foi cortada:
+          há mais profissionais fora deste relatório. Refine os filtros ou o
+          escopo de unidades para não trabalhar com a base incompleta.
+        </p>
+      )}
       {indice && <IndiceCard indice={indice} />}
       {consolidados.length > 0 && <ConsolidadosPreview tabelas={consolidados} />}
 
@@ -1698,7 +1832,11 @@ function StepExportar({
   mode?: string;
 }) {
   const isSalariosAtivo = tipo === "rh" || isSalarial || mode === "salarial_rapido";
-  const { built, loading, error } = useBuiltBlocks(blocks, textFilter, filtrosAvancados, isSalariosAtivo);
+  const { has: hasPermissao } = usePermissions();
+  const { data: meExport } = useCurrentUser();
+  const canExport = !!meExport?.is_master || hasPermissao("relatorio.exportar");
+  const { built, loading, error, truncadoProfissionais, limiteProfissionais } =
+    useBuiltBlocks(blocks, textFilter, filtrosAvancados, isSalariosAtivo);
   const ger = useGerencial();
 
   const parecer = useMemo(() => (ger.data ? ger.data.resumoExecutivo : []), [ger.data]);
@@ -1737,6 +1875,10 @@ function StepExportar({
     return <EmptyState title="Falha" description={String((error as Error)?.message ?? "")} />;
 
   async function gerar() {
+    if (!canExport) {
+      toast.error("Você não tem permissão para exportar relatórios.");
+      return;
+    }
     if (!built.length) {
       toast.error("Nenhum bloco para exportar.");
       return;
@@ -1774,7 +1916,11 @@ function StepExportar({
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `relatorio-${tipo}-${stamp}`;
       const tituloRel = `Relatório Gerencial — ${labelTipo(tipo)}`;
-      const subtitulo = `Gerado em ${new Date().toLocaleString("pt-BR")} · ${blocosExp.length} bloco(s)`;
+      const subtitulo =
+        `Gerado em ${new Date().toLocaleString("pt-BR")} · ${blocosExp.length} bloco(s)` +
+        (truncadoProfissionais
+          ? ` · ATENÇÃO: lista de profissionais cortada no limite de ${limiteProfissionais.toLocaleString("pt-BR")} registros`
+          : "");
       if (formato === "pdf") {
         await exportarPdfMulti({
           filename,
@@ -1830,6 +1976,14 @@ function StepExportar({
     <div className="space-y-4">
       <h2 className="text-sm font-semibold uppercase text-muted-foreground">Etapa 7 · Exportar</h2>
 
+      {truncadoProfissionais && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          A lista de profissionais atingiu o limite de{" "}
+          {limiteProfissionais.toLocaleString("pt-BR")} registros e foi cortada:
+          o arquivo exportado não contém todos os profissionais. O aviso também
+          vai no subtítulo do relatório.
+        </p>
+      )}
       {indice && <IndiceCard indice={indice} />}
 
       <div className="grid gap-3 lg:grid-cols-2">
@@ -1924,7 +2078,7 @@ function StepExportar({
           ))}
         </RadioGroup>
         <div className="mt-3 flex justify-end">
-          <Button onClick={gerar} disabled={gerando || !built.length}>
+          <Button onClick={gerar} disabled={gerando || !built.length || !canExport} title={canExport ? undefined : "Sem permissão para exportar"}>
             {gerando ? (
               <Loader2 className="mr-1 h-4 w-4 animate-spin" />
             ) : (
@@ -1957,6 +2111,7 @@ function ModelosBar({
   current,
   onLoad,
   onSaved,
+  podeSalarial,
 }: {
   current: {
     tipo: TipoRelatorio;
@@ -1969,6 +2124,7 @@ function ModelosBar({
   };
   onLoad: (m: ModeloSalvo) => void;
   onSaved: (m: ModeloSalvo) => void;
+  podeSalarial: boolean;
 }) {
   const [modelos, setModelos] = useState<ModeloSalvo[]>(() => listarModelos());
   const [historico, setHistorico] = useState<EntradaHistorico[]>(() => listarHistorico());
@@ -2016,9 +2172,17 @@ function ModelosBar({
   async function importar(file: File) {
     try {
       const raw = await file.text();
-      importarModeloJson(raw);
+      // Revalida contra a permissão de quem importa antes de salvar.
+      const { removidos } = importarModeloJson(raw, podeSalarial);
       refresh();
-      toast.success("Modelo importado.");
+      if (removidos.length) {
+        toast.warning(
+          `Modelo importado sem ${removidos.length} item(ns) que exigem ` +
+            `permissão de dados salariais: ${removidos.join("; ")}.`,
+        );
+      } else {
+        toast.success("Modelo importado.");
+      }
     } catch (e) {
       toast.error("Falha ao importar: " + String((e as Error)?.message ?? e));
     }

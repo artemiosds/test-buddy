@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
@@ -15,13 +14,14 @@ import {
 } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Pagination } from "@/components/shared/Pagination";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { PermissionGate } from "@/components/permission-gate";
 import { Download, Eye, RefreshCw, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/auditoria")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/auditoria")({ 
   component: AuditoriaGerencial,
 });
 
@@ -196,7 +196,7 @@ function AuditoriaGerencial() {
     },
   });
 
-  const { data: kpis } = useQuery({
+  const { data: kpis, isLoading: kpisLoading } = useQuery({
     queryKey: ["rel-gerenciais-auditoria-kpis", { preset, desde }],
     queryFn: async () => {
       const cnt = async (op?: Operacao) => {
@@ -414,10 +414,10 @@ function AuditoriaGerencial() {
         <p className="text-xs text-muted-foreground -mt-2">{cfg.desc}</p>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Kpi label="Eventos no período" value={kpis?.total ?? 0} />
-          <Kpi label="Inserções" value={kpis?.ins ?? 0} tone="secondary" />
-          <Kpi label="Atualizações" value={kpis?.upd ?? 0} tone="default" />
-          <Kpi label="Exclusões" value={kpis?.del ?? 0} tone="destructive" />
+          <Kpi label="Eventos no período" value={kpis?.total ?? 0} loading={kpisLoading} />
+          <Kpi label="Inserções" value={kpis?.ins ?? 0} loading={kpisLoading} />
+          <Kpi label="Atualizações" value={kpis?.upd ?? 0} loading={kpisLoading} />
+          <Kpi label="Exclusões" value={kpis?.del ?? 0} loading={kpisLoading} tone="danger" />
         </div>
 
         <div className="grid gap-3 md:grid-cols-5">
@@ -575,27 +575,10 @@ function AuditoriaGerencial() {
   );
 }
 
-function Kpi({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number;
-  tone?: "default" | "secondary" | "destructive";
+function Kpi({ label, value, tone, loading }: {
+  label: string; value: number; tone?: "default" | "danger"; loading?: boolean;
 }) {
-  const color =
-    tone === "destructive"
-      ? "text-destructive"
-      : tone === "secondary"
-        ? "text-muted-foreground"
-        : "text-primary";
-  return (
-    <div className="rounded-lg border bg-card p-4">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className={`text-2xl font-semibold ${color}`}>{value.toLocaleString("pt-BR")}</div>
-    </div>
-  );
+  return <KpiCard label={label} value={value.toLocaleString("pt-BR")} tone={tone ?? "default"} loading={loading} />;
 }
 
 function Info({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

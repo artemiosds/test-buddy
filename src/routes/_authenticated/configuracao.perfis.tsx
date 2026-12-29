@@ -1,10 +1,10 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useCurrentUser } from "@/hooks/use-permissions";
+import { PermissionGate } from "@/components/permission-gate";
 import {
   createPerfil,
   updatePerfil,
@@ -40,7 +40,7 @@ import {
   Users,
 } from "lucide-react";
 
-export const Route = createFileRoute("/_authenticated/configuracao/perfis")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/configuracao/perfis")({ 
   component: PerfisPage,
 });
 
@@ -79,10 +79,25 @@ const EMPTY_FORM: FormState = {
 
 function PerfisPage() {
   const location = useLocation();
-  if (location.pathname !== "/configuracao/perfis") {
-    return <Outlet />;
-  }
-  return <PerfisList />;
+  // Trava de leitura igual ao menu/Administração: perfis e matriz de
+  // permissões são somente MASTER (o servidor já exige MASTER para
+  // alterar). Conteúdo e consultas só montam para MASTER, valendo para
+  // a lista e para a matriz (/configuracao/perfis/$id).
+  return (
+    <PermissionGate
+      masterOnly
+      fallback={
+        <div className="p-6">
+          <h1 className="text-xl font-semibold mb-2">Acesso negado</h1>
+          <p className="text-muted-foreground">
+            Perfis e permissões são restritos ao Administrador Master.
+          </p>
+        </div>
+      }
+    >
+      {location.pathname !== "/configuracao/perfis" ? <Outlet /> : <PerfisList />}
+    </PermissionGate>
+  );
 }
 
 function PerfisList() {

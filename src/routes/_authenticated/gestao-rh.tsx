@@ -1,6 +1,9 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
-import { createFileRoute } from "@tanstack/react-router";
+import { RhWorkspaceLinks } from "@/components/gestao/rh-workspace-links";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { createFileRoute, Link, retainSearchParams, useNavigate } from "@tanstack/react-router";
+import { z } from "zod";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
   Download,
   RefreshCw,
@@ -17,7 +20,8 @@ import { useAnalytics, type AnalyticsFilters as AF } from "@/hooks/use-analytics
 import { useUnitScope } from "@/hooks/use-unit-scope";
 import { useCompetenciasLookup, useUnidadesLookup } from "@/hooks/use-lookups";
 import { formatCompetencia } from "@/lib/formatters";
-import { AnalyticsFilterProvider } from "@/context/analytics-filter-context";
+import { PainelDistribuicaoRh } from "@/components/relatorios/painel-distribuicao-rh";
+import { buildWorkforceDashboardDistributions, mapWorkforceDashboardIndicators, type WorkforceDistributionRow } from "@/lib/workforce-dashboard";
 import {
   PageHeader,
   KpiCard,
@@ -27,8 +31,6 @@ import {
 } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
-import { relatorioPainelAbnt } from "@/lib/painel-abnt";
-import { blocosPdfCompletos } from "@/lib/pdf-blocos-completos";
 
 import {
   Select,
@@ -38,41 +40,46 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { downloadCsv } from "@/lib/csv-export";
-import { useContext } from "react";
-import { AnalyticsFilterContext } from "@/context/analytics-filter-context";
 import type { RankingRow } from "@/lib/analytics-aggregations";
 import { ConsolidacaoOficialPanel, exportarDetalheCsv, linhasDaVisao, type VisaoOficial } from "@/components/relatorios/consolidacao-oficial-panel";
 import { AlertasComparativoPanel } from "@/components/relatorios/alertas-comparativo-panel";
 import { AnalisesAvancadasPanel } from "@/components/relatorios/analises-avancadas-panel";
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
 
-export const Route = createFileRoute("/_authenticated/gestao-rh")({ 
-  errorComponent: ErrorComponent,
-  component: () => (
-    <AnalyticsFilterProvider>
-      <GestaoRhContent />
-    </AnalyticsFilterProvider>
-  ),
+const gestaoRhSearchSchema = z.object({
+  competencia: z.string().optional().catch(undefined),
+  unidade: z.string().optional().catch(undefined),
+});
+
+type GestaoRhSearch = z.infer<typeof gestaoRhSearchSchema>;
+
+export const Route = createFileRoute("/_authenticated/gestao-rh")({
+  validateSearch: gestaoRhSearchSchema,
+  search: { middlewares: [retainSearchParams(["competencia", "unidade"])] },
+  component: GestaoRhContent,
 });
 
 const NONE = "__all__";
 
 function GestaoRhContent() {
-  const ctx = useContext(AnalyticsFilterContext);
-  const setFilters = ctx.setFilters!;
+  const search = Route.useSearch() as GestaoRhSearch;
+  const routeNavigate = useNavigate({ from: Route.fullPath });
   const { unidadePadraoId, isMaster } = useUnitScope();
 
   const filters: AF = {
-    competenciaId: ctx.competenciaId ?? null,
-    unidadeId: ctx.unidadeId || (!isMaster ? unidadePadraoId : null),
-    setorId: ctx.setorId ?? null,
-    cargoId: ctx.cargoId ?? null,
-    funcaoId: ctx.funcaoId ?? null,
-    vinculoId: ctx.vinculoId ?? null,
+    competenciaId: search.competencia || null,
+    unidadeId: isMaster ? (search.unidade || null) : (unidadePadraoId ?? null),
   };
 
+  const patchSearch = (patch: Partial<GestaoRhSearch>) =>
+    routeNavigate({
+      search: (prev) => ({ ...prev, ...patch }),
+      replace: true,
+    });
+
   const [visao, setVisao] = useState<VisaoOficial>("consolidado");
-  const a = useAnalytics({ ...filters, tipo: "all" });
+  const [exportandoRankingXlsx, setExportandoRankingXlsx] = useState(false);
+  const a = useAnalytics({ ...filters, tipo: "all" }, { skipEquipeProfissionais: true });
   const rankingData = a.ranking;
 
   const { data: competencias } = useCompetenciasLookup();
@@ -89,51 +96,44 @@ function GestaoRhContent() {
   // (src/lib/kpis-forca-trabalho.ts) — os mesmos de Profissionais.
   const kpisSit = a.kpisSituacao.data;
 
-  const kpis = [
-    {
-      label: "Profissionais",
-      value: kpisSit.total || (a.totalProfessionals.data ?? 0),
-      loading: a.totalProfessionals.isLoading,
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      label: "Ativos",
-      value: kpisSit.ativos,
+  const indicadoresForcaTrabalho = mapWorkforceDashboardIndicators(kpisSit);
+  const kpisCadastrais = [
+    ...indicadoresForcaTrabalho.map((metric) => ({
+      label: metric.label,
+      value: metric.value.toLocaleString("pt-BR"),
       loading: a.kpisSituacao.isLoading,
-      hint: "Em exercício + férias + licença prêmio",
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      label: "Disponível p/ escala",
-      value: kpisSit.disponiveis,
-      loading: a.kpisSituacao.isLoading,
-      hint: "Em exercício pleno hoje",
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      label: "Afastados",
-      value: kpisSit.afastados,
-      loading: a.kpisSituacao.isLoading,
-      hint: "Afastamentos e licenças legais",
-      icon: <AlertCircle className="h-4 w-4" />,
-    },
+      hint: metric.hint,
+      icon: metric.key === "afastados"
+        ? <AlertCircle className="h-4 w-4" />
+        : <Users className="h-4 w-4" />,
+    })),
     {
       label: "Unidades ativas",
-      value: a.totalUnidades.data ?? 0,
+      value: (a.totalUnidades.data ?? 0).toLocaleString("pt-BR"),
       loading: a.totalUnidades.isLoading,
+      hint: "Unidades municipais no escopo atual",
       icon: <Building2 className="h-4 w-4" />,
     },
-    { label: "Competência", value: competenciaLabel, icon: <CalendarRange className="h-4 w-4" /> },
+    {
+      label: "Pendências abertas",
+      value: (a.pendencias.data ?? 0).toLocaleString("pt-BR"),
+      loading: a.pendencias.isLoading,
+      hint: "Pendências institucionais no escopo permitido",
+      icon: <AlertCircle className="h-4 w-4" />,
+    },
+  ];
+
+  const kpisCompetencia = [
     {
       label: "Folhas em análise / devolvidas",
-      value: a.totals.folhasPendentes,
+      value: a.totals.folhasPendentes.toLocaleString("pt-BR"),
       loading: a.loading,
       hint: "Enviadas, em análise, com pendências ou devolvidas",
       icon: <ClipboardList className="h-4 w-4" />,
     },
     {
       label: "Folhas em rascunho",
-      value: a.totals.folhasRascunho,
+      value: a.totals.folhasRascunho.toLocaleString("pt-BR"),
       loading: a.loading,
       hint: "Ainda não enviadas",
       icon: <Clock className="h-4 w-4" />,
@@ -144,6 +144,9 @@ function GestaoRhContent() {
       loading: a.loading,
       icon: <CheckCircle2 className="h-4 w-4" />,
     },
+  ];
+
+  const kpisFrequenciaOficial = [
     {
       label: "HE 50% (aprovadas)",
       value: (a.oficial?.[visao].he50 ?? 0).toLocaleString("pt-BR"),
@@ -175,14 +178,18 @@ function GestaoRhContent() {
       loading: a.loading,
       icon: <AlertCircle className="h-4 w-4" />,
     },
-    {
-      label: "Pendências abertas",
-      value: a.pendencias.data ?? 0,
-      loading: a.pendencias.isLoading,
-      hint: "Filtro por unidade aplicado via join",
-      icon: <AlertCircle className="h-4 w-4" />,
-    },
   ];
+
+  const kpis = [...kpisCadastrais, ...kpisCompetencia, ...kpisFrequenciaOficial];
+
+  const distribuicaoRh = useMemo(
+    () =>
+      buildWorkforceDashboardDistributions(
+        (a.distribuicaoSetor.data?.raw?.professionals ?? []) as WorkforceDistributionRow[],
+        a.vinculoBreakdown.data,
+      ),
+    [a.distribuicaoSetor.data?.raw?.professionals, a.vinculoBreakdown.data],
+  );
 
   const rankingColumns: DataTableColumn<RankingRow>[] = [
     { key: "pos", header: "#", cell: (_) => "", className: "w-10 text-muted-foreground" },
@@ -224,39 +231,64 @@ function GestaoRhContent() {
     ...rankingColumns.slice(1),
   ];
 
-  const exportRanking = () => {
-    downloadCsv(
-      `ranking-unidades-${filters.competenciaId ?? a.competenciaId ?? "atual"}`,
-      rankingRows,
-      [
-        { header: "Posição", value: (r) => r._pos },
-        { header: "Unidade", value: (r) => r.unidade_nome },
-        { header: "Sigla", value: (r) => r.unidade_sigla },
-        { header: "Profissionais", value: (r) => r.total_profissionais },
-        { header: "Horas extras", value: (r) => r.total_horas_extras },
-        { header: "Faltas", value: (r) => r.total_faltas },
-        { header: "Folhas aprovadas", value: (r) => r.aprovadas },
-        { header: "Total folhas", value: (r) => r.total_folhas },
-      ],
-    );
+  const rankingExportColumns = [
+    { header: "Posição", value: (r: (typeof rankingRows)[number]) => r._pos },
+    { header: "Unidade", value: (r: (typeof rankingRows)[number]) => r.unidade_nome },
+    { header: "Sigla", value: (r: (typeof rankingRows)[number]) => r.unidade_sigla },
+    { header: "Profissionais", value: (r: (typeof rankingRows)[number]) => r.total_profissionais },
+    { header: "Horas extras", value: (r: (typeof rankingRows)[number]) => r.total_horas_extras },
+    { header: "Faltas", value: (r: (typeof rankingRows)[number]) => r.total_faltas },
+    { header: "Folhas aprovadas", value: (r: (typeof rankingRows)[number]) => r.aprovadas },
+    { header: "Total folhas", value: (r: (typeof rankingRows)[number]) => r.total_folhas },
+  ];
+  const rankingFilename = `ranking-unidades-${filters.competenciaId ?? a.competenciaId ?? "atual"}`;
+  const exportRanking = () => downloadCsv(rankingFilename, rankingRows, rankingExportColumns);
+  const exportRankingXlsx = async () => {
+    setExportandoRankingXlsx(true);
+    try {
+      const { downloadXlsx } = await import("@/lib/xlsx-export");
+      downloadXlsx(rankingFilename, rankingRows, rankingExportColumns, {
+        sheetName: "Ranking",
+        titulo: `Ranking de unidades · ${competenciaLabel} · ${filters.unidadeId ? unidades?.find((u) => u.id === filters.unidadeId)?.nome ?? "Unidade selecionada" : "Todas as unidades"}`,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o XLSX.");
+    } finally {
+      setExportandoRankingXlsx(false);
+    }
   };
 
   return (
-    <div className="p-6">
+    <div className="space-y-4 p-3 sm:p-6">
+      <RhWorkspaceLinks />
+      <div className="flex justify-end">
+        <Link
+          to="/relatorios-gerenciais"
+          search={{ competencia: filters.competenciaId ?? undefined, unidade: filters.unidadeId ?? undefined }}
+          className="inline-flex min-h-9 items-center rounded-lg border bg-card px-3 text-sm font-medium text-primary transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Abrir Relatórios Gerenciais Consolidados
+        </Link>
+      </div>
       <AtalhosGestaoSaude />
+      <QueryFeedback error={a.hasError} onRetry={a.refetch} label="os dados do resumo de pessoal" />
       <PageHeader
-        title="Dashboard Executivo — RH"
-        description={`Indicadores da competência ${competenciaLabel}. Filtre por unidade para ver o recorte específico.`}
+        title="Resumo de pessoal (RH)"
+        description={`Força de trabalho atual e indicadores operacionais da competência ${competenciaLabel}. Filtre por unidade para consultar o recorte correspondente.`}
         actions={
           <>
             <BotaoRelatorioAbnt
               label="Imprimir PDF (ABNT)"
               variant="outline"
               disabled={a.loading}
-              relatorio={async () =>
-                relatorioPainelAbnt({
+              relatorio={async () => {
+                const [{ relatorioPainelAbnt }, { blocosPdfCompletos }] = await Promise.all([
+                  import("@/lib/painel-abnt"),
+                  import("@/lib/pdf-blocos-completos"),
+                ]);
+                return relatorioPainelAbnt({
                   arquivo: "dashboard-executivo-rh",
-                  titulo: "Dashboard Executivo — RH",
+                  titulo: "Resumo de pessoal (RH)",
                   subtitulo: `Indicadores da competência ${competenciaLabel}`,
                   orientacao: "landscape",
                   filtros: [
@@ -311,8 +343,8 @@ function GestaoRhContent() {
                     "Frequência oficial: somente lançamentos de folhas aprovadas, cada profissional contado uma vez por unidade. HE total = HE 50% + HE 100% (em horas).",
                     "Ativos = em exercício + férias + licença prêmio; Disponível para escala = apenas em exercício pleno.",
                   ],
-                })
-              }
+                });
+              }}
             />
             <Button variant="outline" size="sm" onClick={() => void a.refetch()}>
               <RefreshCw className="mr-2 h-4 w-4" /> Atualizar
@@ -328,6 +360,9 @@ function GestaoRhContent() {
             <Button variant="outline" size="sm" onClick={exportRanking}>
               <Download className="mr-2 h-4 w-4" /> CSV ranking
             </Button>
+            <Button variant="outline" size="sm" onClick={() => void exportRankingXlsx()} disabled={!rankingRows.length || exportandoRankingXlsx}>
+              <Download className="mr-2 h-4 w-4" /> {exportandoRankingXlsx ? "Gerando XLSX…" : "XLSX ranking"}
+            </Button>
           </>
         }
 
@@ -336,8 +371,8 @@ function GestaoRhContent() {
       <FilterBar>
         <FilterBar.Field label="Competência">
           <Select
-            value={filters.competenciaId ?? NONE}
-            onValueChange={(v) => setFilters({ competenciaId: v === NONE ? null : v })}
+            value={search.competencia || NONE}
+            onValueChange={(v) => patchSearch({ competencia: v === NONE ? undefined : v })}
           >
             <SelectTrigger>
               <SelectValue placeholder="Ativa" />
@@ -355,8 +390,8 @@ function GestaoRhContent() {
         {isMaster && (
           <FilterBar.Field label="Unidade">
             <Select
-              value={filters.unidadeId ?? NONE}
-              onValueChange={(v) => setFilters({ unidadeId: v === NONE ? null : v })}
+              value={search.unidade || NONE}
+              onValueChange={(v) => patchSearch({ unidade: v === NONE ? undefined : v })}
             >
               <SelectTrigger>
                 <SelectValue placeholder="Todas" />
@@ -374,18 +409,42 @@ function GestaoRhContent() {
         )}
       </FilterBar>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-3">
-        {kpis.map((k) => (
-          <KpiCard
-            key={k.label}
-            label={k.label}
-            value={k.value}
-            loading={k.loading}
-            hint={k.hint}
-            icon={k.icon}
-          />
-        ))}
-      </div>
+      <section aria-labelledby="rh-forca-trabalho-heading" className="space-y-3">
+        <div>
+          <h2 id="rh-forca-trabalho-heading" className="text-base font-semibold">Força de trabalho — cadastro atual</h2>
+          <p className="text-sm text-muted-foreground">
+            Indicadores institucionais de profissionais, independentes da competência mensal selecionada.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-3">
+          {kpisCadastrais.map((k) => (
+            <KpiCard key={k.label} label={k.label} value={k.value} loading={k.loading} hint={k.hint} icon={k.icon} />
+          ))}
+        </div>
+        <PainelDistribuicaoRh
+          data={distribuicaoRh}
+          loading={a.distribuicaoSetor.isLoading || a.vinculoBreakdown.isLoading}
+          error={a.distribuicaoSetor.isError || a.vinculoBreakdown.isError}
+          onRetry={() => {
+            void a.distribuicaoSetor.refetch();
+            void a.summary.refetch();
+          }}
+        />
+      </section>
+
+      <section aria-labelledby="rh-frequencia-heading" className="space-y-3">
+        <div>
+          <h2 id="rh-frequencia-heading" className="text-base font-semibold">Frequência — competência {competenciaLabel}</h2>
+          <p className="text-sm text-muted-foreground">
+            Situação das folhas da competência e indicadores oficiais calculados exclusivamente a partir de lançamentos aprovados.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+          {[...kpisCompetencia, ...kpisFrequenciaOficial].map((k) => (
+            <KpiCard key={k.label} label={k.label} value={k.value} loading={k.loading} hint={k.hint} icon={k.icon} />
+          ))}
+        </div>
+      </section>
 
       <ConsolidacaoOficialPanel
         oficial={a.oficial}

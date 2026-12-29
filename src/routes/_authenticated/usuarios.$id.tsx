@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -13,7 +12,7 @@ import { AlertCircle, ArrowLeft, Check, Minus, X } from "lucide-react";
 import type { Database } from "@/integrations/supabase/types";
 import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
 
-export const Route = createFileRoute("/_authenticated/usuarios/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/usuarios/$id")({ 
   component: UsuarioDetail,
 });
 
@@ -31,12 +30,20 @@ type Override = "herdar" | "concedida" | "revogada";
 function UsuarioDetail() {
   const { id } = Route.useParams();
   const qc = useQueryClient();
-  const { data: userCtx } = useCurrentUser();
-  const { has } = usePermissions();
-  const isMaster = userCtx?.is_master === true || has("usuario.gerenciar");
+  const { data: userCtx, isLoading: userLoading } = useCurrentUser();
+  const { has, hasAny, isLoading: permLoading } = usePermissions();
+  const isMaster = userCtx?.is_master === true;
+  const podeGerenciar = isMaster || has("usuario.gerenciar");
+  // Consultas só após a permissão de leitura estar resolvida (a rota pai
+  // já trava; aqui é a segunda trava, no próprio detalhe).
+  const podeVer =
+    !userLoading &&
+    !permLoading &&
+    (isMaster || hasAny(["usuario.visualizar", "usuario.gerenciar"]));
 
   const { data: usuario } = useQuery({
     queryKey: ["usuario", id],
+    enabled: podeVer,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("usuarios")
@@ -50,6 +57,7 @@ function UsuarioDetail() {
 
   const { data: permissoes = [] } = useQuery({
     queryKey: ["permissoes-all"],
+    enabled: podeVer,
     queryFn: async (): Promise<Permissao[]> => {
       const { data, error } = await supabase
         .from("permissoes")
@@ -65,9 +73,17 @@ function UsuarioDetail() {
 
   const perfilId = usuario?.perfil?.id ?? null;
 
+  // Mesma trava anti-escalada do servidor (users-admin.functions):
+  // não-MASTER com `usuario.gerenciar` não altera permissão de conta
+  // MASTER, nem as próprias, nem a permissão `usuario.gerenciar`.
+  const alvoEhMaster = usuario?.perfil?.codigo === "MASTER";
+  const alvoSouEu = !!userCtx?.id && userCtx.id === id;
+  const podeAlterarPermissoes =
+    isMaster || (podeGerenciar && !alvoEhMaster && !alvoSouEu);
+
   const { data: perfilPerms = new Set<string>() } = useQuery({
     queryKey: ["perfil-perms", perfilId],
-    enabled: !!perfilId,
+    enabled: podeVer && !!perfilId,
     queryFn: async (): Promise<Set<string>> => {
       const { data, error } = await supabase
         .from("perfil_permissoes")
@@ -80,6 +96,7 @@ function UsuarioDetail() {
 
   const { data: overrides = [] } = useQuery({
     queryKey: ["usuario-perms", id],
+    enabled: podeVer,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("usuario_permissoes")
@@ -135,13 +152,14 @@ function UsuarioDetail() {
         </p>
       </div>
 
-      {!isMaster && (
+      {!podeAlterarPermissoes && (
         <Alert>
           <AlertCircle className="h-4 w-4" />
-          <AlertTitle>Somente usuário MASTER altera permissões</AlertTitle>
+          <AlertTitle>Permissões somente para leitura</AlertTitle>
           <AlertDescription>
-            Você pode visualizar esta tela, mas não pode conceder, revogar ou herdar permissões
-            individuais.
+            {podeGerenciar
+              ? "Conta MASTER e as suas próprias permissões só podem ser alteradas por um usuário MASTER."
+              : "Você pode visualizar esta tela, mas não pode conceder, revogar ou herdar permissões individuais."}
           </AlertDescription>
         </Alert>
       )}
@@ -208,7 +226,11 @@ function UsuarioDetail() {
                               size="sm"
                               variant={active ? "default" : "outline"}
                               className={active ? "" : color}
-                              disabled={!isMaster || setOverride.isPending}
+                              disabled={
+                                !podeAlterarPermissoes ||
+                                (!isMaster && p.codigo === "usuario.gerenciar") ||
+                                setOverride.isPending
+                              }
                               onClick={() => setOverride.mutate({ permissao_id: p.id, state: opt })}
                             >
                               <Icon className="h-3.5 w-3.5" />

@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -25,14 +24,48 @@ import {
 } from "@/lib/relatorios-gerenciais";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
+import { PermissionGate } from "@/components/permission-gate";
+import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
+import { cpfVisivel, nivelPrivacidade, type NivelPrivacidade } from "@/lib/lgpd";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/piso")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/piso")({ 
   component: PisoGerencial,
 });
 
 const brl = (n: number) => n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 function PisoGerencial() {
+  // Dado salarial do Piso: exige piso.visualizar ou profissional.dados_salariais.
+  // O conteúdo (e suas consultas) só monta para quem tem a permissão.
+  return (
+    <PermissionGate
+      anyOf={["piso.visualizar", "profissional.dados_salariais"]}
+      fallback={
+        <div className="p-6">
+          <h1 className="text-xl font-semibold mb-2">Acesso negado</h1>
+          <p className="text-muted-foreground">
+            Você não tem permissão para visualizar os dados salariais do Piso.
+          </p>
+        </div>
+      }
+    >
+      <PisoGerencialConteudo />
+    </PermissionGate>
+  );
+}
+
+/** Exportação (relatorio.exportar) e nível de máscara de CPF das abas do Piso. */
+function useExportacaoPiso(): { canExport: boolean; nivel: NivelPrivacidade } {
+  const { has } = usePermissions();
+  const { data: me } = useCurrentUser();
+  const isMaster = !!me?.is_master;
+  return {
+    canExport: isMaster || has("relatorio.exportar"),
+    nivel: nivelPrivacidade({ isMaster, has }),
+  };
+}
+
+function PisoGerencialConteudo() {
   const competencias = useQuery({
     queryKey: ["rel-ger", "piso-comps"],
     queryFn: listPisoCompetencias,
@@ -72,6 +105,7 @@ function PisoGerencial() {
 }
 
 function Comparativo({ comps }: { comps: string[] }) {
+  const { canExport, nivel } = useExportacaoPiso();
   const [compA, setA] = useState<string>(comps[1] ?? "");
   const [compB, setB] = useState<string>(comps[0] ?? "");
   // Sync defaults when comps arrive.
@@ -111,8 +145,9 @@ function Comparativo({ comps }: { comps: string[] }) {
   }, [rows]);
 
   function exportCsv() {
+    if (!canExport) return;
     downloadCsv(`piso-comparativo-${compA}-vs-${compB}.csv`, rows, [
-      { header: "CPF", value: (r) => r.cpf },
+      { header: "CPF", value: (r) => cpfVisivel(r.cpf, nivel) },
       { header: "Nome", value: (r) => r.nome ?? "" },
       { header: "Unidade", value: (r) => r.unidade ?? "" },
       { header: "Cargo", value: (r) => r.cargo ?? "" },
@@ -150,7 +185,7 @@ function Comparativo({ comps }: { comps: string[] }) {
         },
       ],
       colunas: [
-        { header: "CPF", value: (r: (typeof rows)[number]) => r.cpf },
+        { header: "CPF", value: (r: (typeof rows)[number]) => cpfVisivel(r.cpf, nivel) },
         { header: "Nome", value: (r: (typeof rows)[number]) => r.nome },
         { header: "Unidade", value: (r: (typeof rows)[number]) => r.unidade },
         {
@@ -200,7 +235,7 @@ function Comparativo({ comps }: { comps: string[] }) {
       <FilterBar
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !rows.length}>
               <Download className="mr-1 h-4 w-4" /> CSV
             </Button>
             <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!rows.length} />
@@ -290,7 +325,7 @@ function Comparativo({ comps }: { comps: string[] }) {
             )}
             {rows.slice(0, 500).map((r) => (
               <tr key={r.cpf} className="border-t">
-                <td className="p-2 font-mono text-xs">{r.cpf}</td>
+                <td className="p-2 font-mono text-xs">{cpfVisivel(r.cpf, nivel)}</td>
                 <td className="p-2">{r.nome ?? "—"}</td>
                 <td className="p-2 text-xs">{r.unidade ?? "—"}</td>
                 <td className="p-2 text-right tabular-nums">{brl(r.valorA)}</td>
@@ -321,6 +356,7 @@ function Comparativo({ comps }: { comps: string[] }) {
 }
 
 function Divergencias({ comps }: { comps: string[] }) {
+  const { canExport, nivel } = useExportacaoPiso();
   const [comp, setComp] = useState<string>(comps[0] ?? "");
   const [tipo, setTipo] = useState<"todos" | "divergentes" | "nao_encontrados">("todos");
   useMemo(() => {
@@ -340,8 +376,9 @@ function Divergencias({ comps }: { comps: string[] }) {
   const rows = div.data ?? [];
 
   function exportCsv() {
+    if (!canExport) return;
     downloadCsv(`piso-divergencias-${comp}-${tipo}.csv`, rows, [
-      { header: "CPF", value: (r) => r.cpf ?? "" },
+      { header: "CPF", value: (r) => cpfVisivel(r.cpf, nivel) },
       { header: "Nome", value: (r) => r.nome ?? "" },
       { header: "Matrícula", value: (r) => r.matricula ?? "" },
       { header: "Unidade", value: (r) => r.unidade ?? "" },
@@ -381,7 +418,7 @@ function Divergencias({ comps }: { comps: string[] }) {
         },
       ],
       colunas: [
-        { header: "CPF", value: (r: (typeof rows)[number]) => r.cpf },
+        { header: "CPF", value: (r: (typeof rows)[number]) => cpfVisivel(r.cpf, nivel) },
         { header: "Nome", value: (r: (typeof rows)[number]) => r.nome },
         { header: "Matrícula", value: (r: (typeof rows)[number]) => r.matricula },
         { header: "Unidade", value: (r: (typeof rows)[number]) => r.unidade },
@@ -416,7 +453,7 @@ function Divergencias({ comps }: { comps: string[] }) {
       <FilterBar
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !rows.length}>
               <Download className="mr-1 h-4 w-4" /> CSV
             </Button>
             <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!rows.length} />
@@ -495,7 +532,7 @@ function Divergencias({ comps }: { comps: string[] }) {
             )}
             {rows.slice(0, 500).map((r) => (
               <tr key={r.id} className="border-t">
-                <td className="p-2 font-mono text-xs">{r.cpf ?? "—"}</td>
+                <td className="p-2 font-mono text-xs">{cpfVisivel(r.cpf, nivel)}</td>
                 <td className="p-2">{r.nome ?? "—"}</td>
                 <td className="p-2 font-mono text-xs">{r.matricula ?? "—"}</td>
                 <td className="p-2 text-xs">{r.unidade ?? "—"}</td>
@@ -513,18 +550,25 @@ function Divergencias({ comps }: { comps: string[] }) {
           </tbody>
         </table>
       </div>
+      {rows.length > 500 && (
+        <p className="text-xs text-muted-foreground">
+          Mostrando 500 de {rows.length} registros. Exporte o CSV para o dataset completo.
+        </p>
+      )}
     </div>
   );
 }
 
 function Historico() {
+  const { canExport } = useExportacaoPiso();
   const { data = [], isLoading } = useQuery({
     queryKey: ["piso-historico"],
-    queryFn: () => listPisoHistorico(100),
+    queryFn: () => listPisoHistorico(),
     staleTime: 60_000,
   });
 
   function exportCsv() {
+    if (!canExport) return;
     downloadCsv("piso-historico-importacoes.csv", data, [
       { header: "Data", value: (r) => new Date(r.data_importacao).toLocaleString("pt-BR") },
       { header: "Arquivo", value: (r) => r.nome_arquivo },
@@ -604,7 +648,7 @@ function Historico() {
         },
       ],
       linhas: data,
-      notas: ["Histórico mantido para fins de auditoria e rastreabilidade das folhas processadas."],
+      notas: ["Histórico completo de importações do Piso (sem corte de 100). Mantido para fins de auditoria e rastreabilidade das folhas processadas."],
       assinaturas: ["Setor de Folha de Pagamento", "Controle Interno"],
     };
   }
@@ -612,7 +656,7 @@ function Historico() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap justify-end gap-2">
-        <Button size="sm" variant="outline" onClick={exportCsv} disabled={!data.length}>
+        <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !data.length}>
           <Download className="mr-1 h-4 w-4" /> CSV
         </Button>
         <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!data.length} />

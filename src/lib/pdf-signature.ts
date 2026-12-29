@@ -46,7 +46,9 @@ export async function registrarDocumentoAssinado(input: SignInput): Promise<Sign
   const user = userData.user;
   if (!user) throw new Error("Não autenticado");
 
-  if (input.termoAceite === false) {
+  // P0 28/12/2026: aceite precisa ser explícito do usuário (true real);
+  // ausência de aceite não registra documento oficial.
+  if (input.termoAceite !== true) {
     throw new Error("É necessário aceitar o termo de assinatura eletrônica");
   }
 
@@ -97,7 +99,7 @@ export async function registrarDocumentoAssinado(input: SignInput): Promise<Sign
       ip_address: meta.ip,
       user_agent: userAgent,
       metadata: {
-        termo_aceite: input.termoAceite ?? true,
+        termo_aceite: true,
         timestamp_confiavel: meta.timestampConfiavel,
         timestamp_fonte: meta.timestampFonte,
         dados_originais: input.dados
@@ -128,18 +130,18 @@ export async function registrarDocumentoAssinado(input: SignInput): Promise<Sign
  * grava o caminho em `pdf_storage_path` para reemissão fiel.
  * Falhas de upload não invalidam a assinatura (best effort).
  */
-export async function armazenarPdfAssinado(sig: SignResult, blob: Blob): Promise<void> {
+export async function armazenarPdfAssinado(sig: SignResult, blob: Blob): Promise<boolean> {
   try {
     const { data: u } = await supabase.auth.getUser();
     const uid = u.user?.id;
-    if (!uid) return;
+    if (!uid) return false;
     const path = `${uid}/${sig.id}.pdf`;
     const up = await supabase.storage
       .from("documentos-assinados")
       .upload(path, blob, { contentType: "application/pdf", upsert: true });
     if (up.error) {
       console.error("[documento] falha ao guardar PDF original:", up.error.message);
-      return;
+      return false;
     }
     // Preserva o metadata existente e apenas acrescenta o caminho do arquivo.
     const { data: atual } = await supabase
@@ -155,9 +157,14 @@ export async function armazenarPdfAssinado(sig: SignResult, blob: Blob): Promise
         metadata: { ...metadataAtual, pdf_storage_path: path },
       } as never)
       .eq("id", sig.id);
-    if (error) console.error("[documento] falha ao gravar caminho do PDF:", error.message);
+    if (error) {
+      console.error("[documento] falha ao gravar caminho do PDF:", error.message);
+      return false;
+    }
+    return true;
   } catch (e) {
     console.error("[documento] erro ao armazenar PDF assinado:", e);
+    return false;
   }
 }
 

@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -27,13 +26,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { ArrowLeft, Plus, Trash2, FileBarChart } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, FileBarChart, RefreshCw } from "lucide-react";
 import { usePermissions } from "@/hooks/use-permissions";
 import { PageHeader, DataTable, EmptyState, type DataTableColumn } from "@/components/shared";
 import type { Database } from "@/integrations/supabase/types";
 import {
   DocumentosTab as DossieDocumentosTab,
   DossieToolbar,
+  DossieSectionHeader,
   LotacoesTable,
   MovimentacoesTable,
   ObservacoesTab as DossieObservacoesTab,
@@ -51,8 +51,10 @@ import {
   type HistoricoEvento,
 } from "@/lib/dossie";
 import { downloadCsv } from "@/lib/csv-export";
+import { montarLinhaTempoProfissional } from "@/lib/linha-tempo-profissional";
+import { LinhaTempoProfissional } from "@/components/profissionais/LinhaTempoProfissional";
 
-export const Route = createFileRoute("/_authenticated/profissionais/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/profissionais/$id")({ 
   component: ProfissionalDetailPage,
 });
 
@@ -118,7 +120,12 @@ function ProfissionalDetailPage() {
   const [tab, setTab] = useState<string>("resumo");
   const [filtroDossie, setFiltroDossie] = useState("");
 
-  const { data: profissional, isLoading: loadingProf } = useQuery({
+  const {
+    data: profissional,
+    isLoading: loadingProf,
+    isError: profissionalError,
+    refetch: retryProfissional,
+  } = useQuery({
     queryKey: ["profissional-detail", id],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -230,27 +237,52 @@ function ProfissionalDetailPage() {
   };
 
   return (
-    <div className="space-y-4">
-      <Button asChild variant="ghost" size="sm">
-        <Link to="/profissionais">
-          <ArrowLeft className="mr-1 h-4 w-4" /> Voltar
-        </Link>
-      </Button>
+    <div className="professional-detail-page mx-auto w-full max-w-[1600px] space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground">
+          <Link to="/profissionais">
+            <ArrowLeft className="mr-1 h-4 w-4" /> Voltar para profissionais
+          </Link>
+        </Button>
+        <span className="rounded-full border border-border/70 bg-muted/45 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+          Ficha funcional · Consulta individual
+        </span>
+      </div>
 
-      {headerData ? (
-        <ProfissionalHeader p={headerData} />
+      {loadingProf ? (
+        <Card role="status" className="border-border/70 p-6">
+          <p className="text-sm font-semibold text-foreground">Carregando ficha funcional…</p>
+          <p className="mt-1 text-xs text-muted-foreground">Buscando os dados cadastrais disponíveis para este profissional.</p>
+        </Card>
+      ) : profissionalError ? (
+        <Card role="alert" className="border-destructive/30 bg-destructive/5 p-5">
+          <h2 className="text-sm font-semibold text-destructive">Não foi possível carregar a ficha funcional</h2>
+          <p className="mt-1 text-sm text-muted-foreground">A consulta falhou. Tente novamente; o acesso continua sujeito às permissões e ao escopo já configurados.</p>
+          <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => { void retryProfissional(); }}>
+            <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Tentar novamente
+          </Button>
+        </Card>
+      ) : !profissional ? (
+        <EmptyState
+          title="Ficha funcional indisponível"
+          description="O cadastro não foi localizado ou não está disponível para o seu acesso atual."
+        />
       ) : (
-        <PageHeader title={loadingProf ? "Carregando…" : "Profissional"} />
-      )}
+        <>
+          {headerData ? (
+            <ProfissionalHeader p={headerData} />
+          ) : (
+            <PageHeader title="Ficha funcional" />
+          )}
 
-      <DossieToolbar
-        filtro={filtroDossie}
-        onFiltroChange={setFiltroDossie}
-        onExport={handleExport}
-      />
-
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="flex-wrap">
+          <DossieToolbar
+            filtro={filtroDossie}
+            onFiltroChange={setFiltroDossie}
+            onExport={handleExport}
+          />
+          <Tabs value={tab} onValueChange={setTab}>
+        <div role="region" className="professional-detail-tabs-viewport" aria-label="Navegação da ficha funcional">
+          <TabsList className="professional-detail-tabs-list" aria-label="Seções da ficha funcional">
           <TabsTrigger value="resumo">Resumo</TabsTrigger>
           <TabsTrigger value="trajetoria">Trajetória</TabsTrigger>
           <TabsTrigger value="dados">Dados Gerais</TabsTrigger>
@@ -262,46 +294,60 @@ function ProfissionalDetailPage() {
           <TabsTrigger value="documentos">Documentos</TabsTrigger>
           <TabsTrigger value="observacoes">Observações</TabsTrigger>
           <TabsTrigger value="relatorios">Relatórios</TabsTrigger>
-        </TabsList>
+          </TabsList>
+        </div>
 
-        <TabsContent value="resumo" className="mt-4 space-y-4">
+        <TabsContent value="resumo" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Resumo funcional" description="Visão consolidada dos indicadores, frequência e trajetória deste profissional." />
           <ResumoExecutivoGrid resumo={resumo} />
           <TimelineFuncional historico={historico} filtro={filtroDossie} />
         </TabsContent>
-        <TabsContent value="trajetoria" className="mt-4 space-y-4">
-          <TrajetoriaTab historico={historico} />
+        <TabsContent value="trajetoria" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Trajetória funcional" description="Histórico de lotações e movimentações, organizado por período e evento." />
+          <TrajetoriaTab historico={historico} linhas={linhasResumo ?? []} profissional={profissional} />
         </TabsContent>
-        <TabsContent value="dados" className="mt-4">
+        <TabsContent value="dados" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Dados gerais" description="Identificação, contato, vínculo e informações funcionais disponíveis no cadastro." />
           <DadosGeraisTab profissional={profissional} loading={loadingProf} />
         </TabsContent>
-        <TabsContent value="lotacao" className="mt-4">
+        <TabsContent value="lotacao" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Lotação e histórico" description="Local de exercício atual e eventos funcionais registrados para o profissional." />
           <LotacaoTab profissional={profissional} />
         </TabsContent>
-        <TabsContent value="frequencias" className="mt-4">
+        <TabsContent value="frequencias" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Frequências" description="Lançamentos por competência, unidade, situação e principais indicadores de frequência." />
           <FrequenciasTab profissionalId={id} />
         </TabsContent>
-        <TabsContent value="competencias" className="mt-4">
+        <TabsContent value="competencias" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Competências" description="Consolidação dos lançamentos por mês, com quantidades aprovadas e pendentes." />
           <CompetenciasTab profissionalId={id} />
         </TabsContent>
-        <TabsContent value="horas" className="mt-4">
+        <TabsContent value="horas" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Horas e adicionais" description="Histórico de horas extras, adicional noturno, plantões e sobreaviso por competência." />
           <HorasExtrasTab profissionalId={id} />
         </TabsContent>
-        <TabsContent value="pendencias" className="mt-4">
+        <TabsContent value="pendencias" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Pendências" description="Acompanhamento das solicitações vinculadas aos lançamentos de frequência deste profissional." />
           <PendenciasTab profissionalId={id} />
         </TabsContent>
-        <TabsContent value="documentos" className="mt-4">
+        <TabsContent value="documentos" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Documentos" description="Documentos assinados e registros disponíveis no cadastro individual." />
           <DocumentosContainer profissionalId={id} />
         </TabsContent>
-        <TabsContent value="observacoes" className="mt-4">
+        <TabsContent value="observacoes" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Observações e auditoria" description="Anotações administrativas e histórico de alterações do cadastro." />
           <ObservacoesContainer
             profissionalId={id}
             observacoes={profissional?.observacoes ?? null}
           />
         </TabsContent>
-        <TabsContent value="relatorios" className="mt-4">
+        <TabsContent value="relatorios" className="professional-detail-tab-content mt-4 space-y-4">
+          <DossieSectionHeader title="Relatórios individuais" description="Acesso aos relatórios filtrados para este profissional e às opções de exportação." />
           <RelatoriosTab profissionalId={id} />
         </TabsContent>
       </Tabs>
+        </>
+      )}
     </div>
   );
 }
@@ -356,7 +402,13 @@ function useLookups(ids: {
   });
 }
 
-function TrajetoriaTab({ historico }: { historico: HistoricoEvento[] }) {
+function TrajetoriaTab({
+  historico, linhas, profissional,
+}: {
+  historico: HistoricoEvento[];
+  linhas: LinhaFreq[];
+  profissional: ProfDetail | null | undefined;
+}) {
   const ids = useMemo(() => {
     const uniq = (arr: (string | null)[]) =>
       Array.from(new Set(arr.filter((x): x is string => !!x)));
@@ -369,10 +421,49 @@ function TrajetoriaTab({ historico }: { historico: HistoricoEvento[] }) {
   }, [historico]);
   const { data: lookups, isLoading } = useLookups(ids);
   const empty: LookupMap = new Map();
+  const linhaTempo = useMemo(() => montarLinhaTempoProfissional({
+    historico,
+    nomes: {
+      unidades: lookups?.unidades ?? empty,
+      setores: lookups?.setores ?? empty,
+      cargos: lookups?.cargos ?? empty,
+      funcoes: lookups?.funcoes ?? empty,
+    },
+    folhas: linhas.map((r) => ({
+      id: r.id,
+      ano: r.frequencias?.competencia_unidades?.competencias?.ano ?? null,
+      mes: r.frequencias?.competencia_unidades?.competencias?.mes ?? null,
+      tipo: r.frequencias?.tipo ?? r.fonte,
+      unidadeNome: r.frequencias?.competencia_unidades?.unidades?.nome ?? null,
+      setorNome: r.setor_nome ?? null,
+      statusFolha: r.status_folha,
+      diasTrabalhados: r.dias_trabalhados,
+      ferias: r.ferias,
+      licencas: r.licencas,
+      licencaPremio: r.licenca_premio,
+      atestado: r.atestado,
+      afastamentos: r.afastamentos,
+      faltas: Number(r.faltas_injustificadas ?? 0) + Number(r.faltas_justificadas ?? 0),
+    })),
+    atual: profissional ? {
+      unidadeNome: profissional.unidade?.nome ?? null,
+      setorNome: profissional.setor?.nome ?? null,
+      cargoNome: profissional.cargo?.nome ?? null,
+      funcaoNome: profissional.funcao?.nome ?? null,
+      cargaHorariaSemanal: profissional.carga_horaria_semanal,
+      status: profissional.status,
+      situacaoFuncional: profissional.situacao_funcional,
+      dataAdmissao: profissional.data_admissao,
+    } : null,
+  }), [historico, linhas, profissional, lookups]);
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="mb-2 text-sm font-semibold">Histórico de lotações</h3>
+        <h3 className="professional-detail-card-title mb-2 text-sm font-semibold">Linha do tempo</h3>
+        <LinhaTempoProfissional itens={linhaTempo} />
+      </div>
+      <div>
+        <h3 className="professional-detail-card-title mb-2 text-sm font-semibold">Histórico de lotações</h3>
         <LotacoesTable
           historico={historico}
           unidades={lookups?.unidades ?? empty}
@@ -383,7 +474,7 @@ function TrajetoriaTab({ historico }: { historico: HistoricoEvento[] }) {
         />
       </div>
       <div>
-        <h3 className="mb-2 text-sm font-semibold">Movimentações funcionais</h3>
+        <h3 className="professional-detail-card-title mb-2 text-sm font-semibold">Movimentações funcionais</h3>
         <MovimentacoesTable historico={historico} />
       </div>
     </div>
@@ -503,10 +594,11 @@ async function loadNever() {
 }
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
+  const display = value === null || value === undefined || value === "" ? "—" : value;
   return (
-    <div>
-      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
-      <div className="mt-1 text-sm">{value || "-"}</div>
+    <div className="professional-detail-field">
+      <span className="professional-detail-field-label">{label}</span>
+      <div className="professional-detail-field-value">{display}</div>
     </div>
   );
 }
@@ -515,9 +607,9 @@ function FinanceiroAgiliCard({ p }: { p: ProfDetail }) {
   const { has } = usePermissions();
   if (!has("profissional.editar_dados_agili")) return null;
   return (
-    <Card className="p-4">
-      <h3 className="mb-3 text-sm font-semibold">Financeiro (Ágili)</h3>
-      <div className="grid grid-cols-2 gap-3">
+    <Card className="professional-detail-info-card p-4">
+      <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Financeiro (Ágili)</h3>
+      <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Banco" value={p.banco} />
         <Field label="Agência" value={p.agencia} />
         <Field label="Conta" value={p.conta_corrente} />
@@ -555,9 +647,9 @@ function DadosFuncionaisCard({ p }: { p: ProfDetail }) {
     ? (SITUACAO_FUNCIONAL_DETAIL_LABEL[p.situacao_funcional] ?? p.situacao_funcional)
     : null;
   return (
-    <Card className="p-4">
-      <h3 className="mb-3 text-sm font-semibold">Dados Funcionais</h3>
-      <div className="grid grid-cols-2 gap-3">
+    <Card className="professional-detail-info-card p-4">
+      <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Dados Funcionais</h3>
+      <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Situação funcional" value={situacaoLabel} />
         <Field
           label="Gestor imediato"
@@ -588,9 +680,9 @@ function DadosGeraisTab({
   const p = profissional;
   return (
     <div className="grid gap-3 md:grid-cols-2">
-      <Card className="p-4">
-        <h3 className="mb-3 text-sm font-semibold">Identificação</h3>
-        <div className="grid grid-cols-2 gap-3">
+      <Card className="professional-detail-info-card p-4">
+        <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Identificação</h3>
+        <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Nome" value={p.nome_completo} />
           <Field label="Nome social" value={p.nome_social} />
           <Field label="CPF" value={p.cpf ? fmtCPF(p.cpf) : "-"} />
@@ -601,16 +693,16 @@ function DadosGeraisTab({
           <Field label="Admissão" value={fmtDate(p.data_admissao)} />
         </div>
       </Card>
-      <Card className="p-4">
-        <h3 className="mb-3 text-sm font-semibold">Contato</h3>
-        <div className="grid grid-cols-2 gap-3">
+      <Card className="professional-detail-info-card p-4">
+        <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Contato</h3>
+        <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="E-mail" value={p.email} />
           <Field label="Telefone" value={p.telefone} />
         </div>
       </Card>
-      <Card className="p-4">
-        <h3 className="mb-3 text-sm font-semibold">Vínculo funcional</h3>
-        <div className="grid grid-cols-2 gap-3">
+      <Card className="professional-detail-info-card p-4">
+        <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Vínculo funcional</h3>
+        <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Cargo" value={p.cargo?.nome} />
           <Field label="Função" value={p.funcao?.nome} />
           <Field label="Vínculo" value={p.vinculo?.nome} />
@@ -621,8 +713,8 @@ function DadosGeraisTab({
       <DadosFuncionaisCard p={p} />
       <FinanceiroAgiliCard p={p} />
       {p.observacoes && (
-        <Card className="p-4 md:col-span-2">
-          <h3 className="mb-2 text-sm font-semibold">Observações</h3>
+        <Card className="professional-detail-info-card p-4 md:col-span-2">
+          <h3 className="professional-detail-card-title mb-2 text-sm font-semibold">Observações</h3>
           <p className="whitespace-pre-wrap text-sm text-muted-foreground">{p.observacoes}</p>
         </Card>
       )}
@@ -695,9 +787,9 @@ function LotacaoTab({ profissional }: { profissional: ProfDetail | null | undefi
 
   return (
     <div className="space-y-4">
-      <Card className="p-4">
-        <h3 className="mb-3 text-sm font-semibold">Lotação atual</h3>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+      <Card className="professional-detail-info-card p-4">
+        <h3 className="professional-detail-card-title mb-3 text-sm font-semibold">Lotação atual</h3>
+        <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
           <Field label="Secretaria" value={profissional?.secretaria?.nome} />
           <Field
             label="Unidade"
@@ -743,7 +835,7 @@ function LotacaoTab({ profissional }: { profissional: ProfDetail | null | undefi
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="professional-detail-fields grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <Label>Data de início *</Label>
                     <Input
@@ -798,7 +890,7 @@ function LotacaoTab({ profissional }: { profissional: ProfDetail | null | undefi
         )}
       </div>
 
-      <Card>
+      <Card className="professional-detail-info-card overflow-hidden">
         {isLoading ? (
           <div className="p-6 text-center text-sm text-muted-foreground">Carregando...</div>
         ) : !eventos?.length ? (
@@ -806,7 +898,7 @@ function LotacaoTab({ profissional }: { profissional: ProfDetail | null | undefi
         ) : (
           <ol className="divide-y">
             {eventos.map((ev) => (
-              <li key={ev.id} className="p-4">
+              <li key={ev.id} className="professional-detail-history-item p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
@@ -878,6 +970,9 @@ type LinhaFreq = {
   sobreaviso: number | null;
   incentivo: number | null;
   ferias: number | null;
+  licencas?: number | null;
+  afastamentos?: number | null;
+  setor_nome?: string | null;
   licenca_premio: number | null;
   horas_extras: number | null;
   frequencias: {
@@ -901,9 +996,9 @@ function useLinhasFrequencia(profissionalId: string) {
         .select(
           `id, status_linha, dias_trabalhados, faltas_justificadas, faltas_injustificadas, atestado,
            he_50, he_100, adicional_noturno, plantoes_extras, sobreaviso, incentivo,
-           ferias, licenca_premio, horas_extras,
+           ferias, licencas, afastamentos, licenca_premio, horas_extras,
            frequencias!inner(
-             id, tipo, status,
+             id, tipo, status, setor_id, setores:setor_id(nome),
              competencia_unidades!inner(
                unidade_id,
                unidades!inner(id, nome, sigla),
@@ -956,6 +1051,7 @@ function useLinhasFrequencia(profissionalId: string) {
           id: "efetivos-" + r.id,
           fonte: "efetivos" as const,
           folha_id: r.frequencias?.id ?? null,
+          setor_nome: r.frequencias?.setores?.nome ?? null,
           competencia_id: competencia?.id ?? null,
           unidade_id: unidadeId,
           status_folha: r.frequencias?.status ?? null,

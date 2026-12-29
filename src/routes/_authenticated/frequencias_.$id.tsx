@@ -1,7 +1,9 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { parseNumeroPtBr, valorCelula } from "@/lib/numero-ptbr";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useBlocker } from "@tanstack/react-router";
 import { AnexosEntidade } from "@/components/frequencias/anexos-entidade";
+import { TrilhaDialog } from "@/components/aprovacoes/TrilhaDialog";
+import { DevolucaoGuiadaFields } from "@/components/aprovacoes/DevolucaoGuiadaFields";
+import { devolucaoGuiadaValida, extrairMotivosDevolucao, montarTextoDevolucao } from "@/lib/devolucao-guiada";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useRetryMutation } from "@/lib/retry-mutation";
@@ -41,8 +43,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
+import { frequencyStatusSuccessMessage } from "@/lib/frequency-action-feedback";
 import {
   ArrowLeft,
+  Loader2,
   Send,
   CheckCircle2,
   XCircle,
@@ -56,6 +60,9 @@ import {
   Copy,
   Flag,
   AlertCircle,
+  History,
+  RotateCcw,
+  ShieldAlert,
 } from "lucide-react";
 import {
   drawInstitutionalHeader,
@@ -77,9 +84,17 @@ import type { Database } from "@/integrations/supabase/types";
 import { finalizarPdf } from "@/lib/pdf-pipeline";
 import { AutosaveBadge } from "@/components/frequencias/autosave-badge";
 import { useAutosaveFolha } from "@/hooks/use-autosave-folha";
+import { confirmarPersistenciaAntesDoReenvio } from "@/lib/frequencia-retificacao";
+import {
+  lerContingencia,
+  registrarAlteracoes,
+  retirarConfirmadas,
+  recuperarContingencia,
+  type RascunhoFolha,
+} from "@/lib/folha-contingencia-cache";
 
 export const Route = createFileRoute("/_authenticated/frequencias_/$id")({
-  errorComponent: ErrorComponent,
+  
   component: FrequenciaDetalhe,
 });
 
@@ -156,6 +171,15 @@ type Linha = {
   observacao_analise: string | null;
   _dirty?: boolean;
   _new?: boolean;
+};
+
+/**
+ * Cópia local de recuperação desta tela (mesmo padrão das grades
+ * Efetivos/Contratados): patches por profissional + observação da folha,
+ * guardados neste navegador até o servidor confirmar.
+ */
+type RascunhoDetalhe = RascunhoFolha & {
+  observacao?: { base: string; valor: string };
 };
 
 const STATUS_LINHA_LABEL: Record<StatusLinha, string> = {
@@ -268,6 +292,15 @@ function FrequenciaDetalhe() {
   const qc = useQueryClient();
   const [linhas, setLinhas] = useState<Linha[]>([]);
   const [obs, setObs] = useState("");
+  // Observação da folha com alteração ainda não confirmada pelo servidor.
+  const [obsPendente, setObsPendente] = useState(false);
+  const obsPendenteRef = useRef(false);
+  const obsBaseRef = useRef("");
+  const obsCarregadaRef = useRef(false);
+  const marcarObsPendente = useCallback((pendente: boolean) => {
+    obsPendenteRef.current = pendente;
+    setObsPendente(pendente);
+  }, []);
   const [anexosOpenFor, setAnexosOpenFor] = useState<Linha | null>(null);
   const [copiarDialog, setCopiarDialog] = useState<null | {
     prevLabel: string;
@@ -277,6 +310,12 @@ function FrequenciaDetalhe() {
   const [pendFor, setPendFor] = useState<Linha | null>(null);
   const [pendTitulo, setPendTitulo] = useState("");
   const [pendDesc, setPendDesc] = useState("");
+  const [confirmacaoStatus, setConfirmacaoStatus] = useState<StatusFreq | "enviar_e_aprovar" | null>(null);
+  const [motivosDevolucao, setMotivosDevolucao] = useState<string[]>([]);
+  const [detalheDevolucao, setDetalheDevolucao] = useState("");
+  const [trilhaAberta, setTrilhaAberta] = useState(false);
+  const [enviandoEAprovando, setEnviandoEAprovando] = useState(false);
+  const envioAprovacaoLock = useRef(false);
   const autoAdded = useRef(false);
   const inputsRef = useRef<(HTMLInputElement | null)[][]>([]);
   const canGerenciarPend = has("pendencia.gerenciar");
@@ -287,7 +326,7 @@ function FrequenciaDetalhe() {
       const { data, error } = await supabase
         .from("frequencias")
         .select(
-          "id, tipo, status, observacoes, competencia_unidade_id, competencia_unidades(id, unidade_id, competencia_id, unidades(id, nome, sigla), competencias(id, ano, mes, prazo_envio))",
+          "id, tipo, status, data_envio, data_aprovacao, observacoes, competencia_unidade_id, competencia_unidades(id, unidade_id, competencia_id, unidades(id, nome, sigla), competencias(id, ano, mes, prazo_envio))",
         )
         .eq("id", id)
         .maybeSingle();
@@ -296,9 +335,47 @@ function FrequenciaDetalhe() {
     },
   });
 
+  const statusEmRetificacao = ["devolvida", "com_pendencias"].includes(
+    String(frequencia?.status ?? "").toLowerCase(),
+  );
+  const { data: justificativaDevolucao } = useQuery({
+    queryKey: ["frequencia-ultima-justificativa-retificacao", id],
+    enabled: !!frequencia && statusEmRetificacao,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const { data: historico } = await supabase
+        .from("frequencia_historico")
+        .select("justificativa, created_at")
+        .eq("frequencia_id", id)
+        .in("status_novo", ["devolvida", "com_pendencias"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const motivoAtual = String(historico?.justificativa ?? "").trim();
+      if (motivoAtual) return motivoAtual;
+
+      const { data: legado } = await supabase
+        .from("frequencia_aprovacoes")
+        .select("observacoes, created_at")
+        .eq("frequencia_id", id)
+        .in("status_novo", ["devolvida", "com_pendencias"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return String(legado?.observacoes ?? "").trim() || null;
+    },
+  });
+
   useEffect(() => {
-    if (frequencia?.observacoes != null) setObs(frequencia.observacoes);
-  }, [frequencia?.observacoes]);
+    if (!frequencia) return;
+    // Não sobrescreve observação digitada e ainda não confirmada (ex.:
+    // refetch após o autosave enquanto o usuário continua digitando).
+    if (obsPendenteRef.current) return;
+    const valor = frequencia.observacoes ?? "";
+    setObs(valor);
+    obsBaseRef.current = valor;
+    obsCarregadaRef.current = true;
+  }, [frequencia]);
 
   const unidadeId = frequencia?.competencia_unidades?.unidade_id;
   const tipo = frequencia?.tipo;
@@ -534,7 +611,211 @@ function FrequenciaDetalhe() {
     }
   }, [profissionais, rowsExistentes, editable, canEditar]);
 
+  // ── Cópia local de recuperação (padrão das grades Efetivos/Contratados) ──
+  // Chave própria por usuário + folha: não colide com o rascunho das grades.
+  const chaveRascunho = me?.id
+    ? `hsm:folha-detalhe-contingencia:v1:${JSON.stringify([me.id, id])}`
+    : "";
+  const [rascunho, setRascunho] = useState<RascunhoDetalhe | null>(null);
+  const rascunhoAvisado = useRef(false);
+  const podeEditarDetalhe = !!editable && !!canEditar;
+  const rascunhoPronto = !!rowsExistentes && !loadingRows;
+
+  const gravarRascunho = useCallback(
+    (d: RascunhoDetalhe) => {
+      try {
+        const temConteudo = Object.keys(d.linhas).length > 0 || !!d.observacao;
+        if (temConteudo) window.localStorage.setItem(d.chave, JSON.stringify(d));
+        else window.localStorage.removeItem(d.chave);
+        setRascunho(temConteudo ? d : null);
+      } catch {
+        if (!rascunhoAvisado.current) {
+          rascunhoAvisado.current = true;
+          toast.warning(
+            "A cópia de recuperação neste navegador está indisponível. O salvamento normal continua ativo.",
+          );
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setRascunho(null);
+    if (!chaveRascunho) return;
+    try {
+      setRascunho(lerContingencia(window.localStorage, chaveRascunho) as RascunhoDetalhe | null);
+    } catch {
+      /* Storage pode estar bloqueado. */
+    }
+    const atualizar = (event: StorageEvent) => {
+      if (event.key === chaveRascunho) {
+        setRascunho(lerContingencia(window.localStorage, chaveRascunho) as RascunhoDetalhe | null);
+      }
+    };
+    window.addEventListener("storage", atualizar);
+    return () => window.removeEventListener("storage", atualizar);
+  }, [chaveRascunho]);
+
+  const linhasComoRecord = useCallback(
+    (lista: Linha[]) => Object.fromEntries(lista.map((l) => [l.profissional_id, l] as const)),
+    [],
+  );
+
+  /**
+   * Registra na cópia local, de forma síncrona, o que foi digitado — antes
+   * de qualquer salvamento. Fechar/recarregar a aba não perde a digitação:
+   * ao voltar, o banner oferece Restaurar/Descartar.
+   */
+  const checkpointRascunho = useCallback(
+    (antes: Linha[], depois: Linha[], obsDigitada?: string) => {
+      if (!chaveRascunho || !podeEditarDetalhe || !rascunhoPronto) return;
+      try {
+        const existente = lerContingencia(
+          window.localStorage,
+          chaveRascunho,
+        ) as RascunhoDetalhe | null;
+        const proximo: RascunhoDetalhe = registrarAlteracoes(
+          chaveRascunho,
+          linhasComoRecord(antes),
+          linhasComoRecord(depois),
+          existente,
+        );
+        if (existente?.observacao) proximo.observacao = existente.observacao;
+        if (obsDigitada !== undefined) {
+          const base = existente?.observacao?.base ?? obsBaseRef.current;
+          if (obsDigitada === base) delete proximo.observacao;
+          else proximo.observacao = { base, valor: obsDigitada };
+        }
+        gravarRascunho(proximo);
+      } catch {
+        if (!rascunhoAvisado.current) {
+          rascunhoAvisado.current = true;
+          toast.warning("Não foi possível criar a cópia local; o salvamento normal continua ativo.");
+        }
+      }
+    },
+    [chaveRascunho, podeEditarDetalhe, rascunhoPronto, linhasComoRecord, gravarRascunho],
+  );
+
+  const removerLinhaDoRascunho = useCallback(
+    (profissionalId: string) => {
+      if (!chaveRascunho) return;
+      try {
+        const existente = lerContingencia(
+          window.localStorage,
+          chaveRascunho,
+        ) as RascunhoDetalhe | null;
+        if (!existente?.linhas[profissionalId]) return;
+        const linhasRestantes = { ...existente.linhas };
+        delete linhasRestantes[profissionalId];
+        gravarRascunho({ ...existente, atualizadoEm: Date.now(), linhas: linhasRestantes });
+      } catch {
+        /* Cópia local indisponível: salvamento normal segue ativo. */
+      }
+    },
+    [chaveRascunho, gravarRascunho],
+  );
+
+  // Retira da cópia local somente o que o servidor já confirmou.
+  useEffect(() => {
+    if (!rascunhoPronto || !rascunho || rascunho.chave !== chaveRascunho) return;
+    const confirmado: RascunhoDetalhe = retirarConfirmadas(rascunho, linhasComoRecord(linhas));
+    if (rascunho.observacao) confirmado.observacao = rascunho.observacao;
+    if (
+      confirmado.observacao &&
+      obsCarregadaRef.current &&
+      !obsPendenteRef.current &&
+      obs === confirmado.observacao.valor
+    ) {
+      delete confirmado.observacao;
+    }
+    if (
+      Object.keys(confirmado.linhas).length !== Object.keys(rascunho.linhas).length ||
+      !!confirmado.observacao !== !!rascunho.observacao
+    ) {
+      gravarRascunho(confirmado);
+    }
+  }, [linhas, obs, rascunho, rascunhoPronto, chaveRascunho, linhasComoRecord, gravarRascunho]);
+
+  const restaurarRascunho = useCallback(() => {
+    if (!podeEditarDetalhe || !rascunhoPronto || !chaveRascunho) return;
+    let d: RascunhoDetalhe | null = null;
+    try {
+      d = lerContingencia(window.localStorage, chaveRascunho) as RascunhoDetalhe | null;
+    } catch {
+      return;
+    }
+    if (!d) return;
+    const atuais = linhasRef.current;
+    const result = recuperarContingencia(
+      d,
+      linhasComoRecord(atuais),
+      (profissionalId) => {
+        const linha = atuais.find((l) => l.profissional_id === profissionalId);
+        return !!linha && linha.status_linha === "pendente";
+      },
+    );
+    let recuperadas = result.recuperadas;
+    let ignoradas = result.ignoradas;
+    if (result.recuperadas) {
+      const next = atuais.map((l) => result.linhas[l.profissional_id] ?? l);
+      linhasRef.current = next;
+      setLinhas(next);
+    }
+    if (d.observacao) {
+      if (!obsPendenteRef.current && obsRef.current === d.observacao.base) {
+        setObs(d.observacao.valor);
+        obsRef.current = d.observacao.valor;
+        marcarObsPendente(d.observacao.valor !== d.observacao.base);
+        recuperadas++;
+      } else if (obsRef.current === d.observacao.valor) {
+        // Já está na tela/servidor: nada a recuperar.
+      } else {
+        ignoradas++;
+      }
+    }
+    if (recuperadas) {
+      // Mantém os patches na cópia local até o autosave confirmar.
+      autosaveRef.current.schedule();
+      toast.success(`${recuperadas} alteração(ões) recuperada(s) para salvamento.`);
+    }
+    if (ignoradas) {
+      toast.warning(
+        `${ignoradas} alteração(ões) não recuperada(s): dados alterados ou edição bloqueada. A cópia foi preservada.`,
+      );
+    }
+  }, [podeEditarDetalhe, rascunhoPronto, chaveRascunho, linhasComoRecord, marcarObsPendente]);
+
+  const descartarRascunho = useCallback(() => {
+    if (
+      !chaveRascunho ||
+      !window.confirm(
+        "Descartar somente a cópia de recuperação deste navegador? Os dados da folha não serão apagados.",
+      )
+    ) {
+      return;
+    }
+    gravarRascunho({ versao: 1, chave: chaveRascunho, atualizadoEm: Date.now(), linhas: {} });
+  }, [chaveRascunho, gravarRascunho]);
+
+  // O que está digitado na tela já aparece; só oferece recuperação do que
+  // não está pendente na tela (ex.: após fechar/recarregar a aba).
+  const rascunhoRecuperavel =
+    rascunho && rascunho.chave === chaveRascunho
+      ? Object.keys(rascunho.linhas).filter(
+          (profissionalId) =>
+            !linhas.find((l) => l.profissional_id === profissionalId)?._dirty,
+        ).length +
+        (rascunho.observacao && !obsPendente && obs !== rascunho.observacao.valor ? 1 : 0)
+      : 0;
+  const podeRestaurarRascunho = podeEditarDetalhe && rascunhoPronto;
+
   const addProfissional = (pid: string) => {
+    if (linhas.some((l) => l.profissional_id === pid)) {
+      toast.error("Profissional já está nesta frequência — linha duplicada não foi adicionada.");
+      return;
+    }
     setLinhas((prev) => [...prev, novaLinha(pid, true, profMap.get(pid))]);
   };
 
@@ -543,14 +824,20 @@ function FrequenciaDetalhe() {
   };
 
   const updateLinha = (idx: number, patch: Partial<Linha>) => {
-    const next = linhasRef.current.map((l, i) => (i === idx ? { ...l, ...patch, _dirty: true } : l));
+    const antes = linhasRef.current;
+    const next = antes.map((l, i) => (i === idx ? { ...l, ...patch, _dirty: true } : l));
+    checkpointRascunho(antes, next);
     linhasRef.current = next;
     setLinhas(next);
     autosaveRef.current.schedule();
   };
 
   const removeLinha = (idx: number) => {
-    setLinhas((prev) => prev.filter((_, i) => i !== idx));
+    const removida = linhasRef.current[idx];
+    const next = linhasRef.current.filter((_, i) => i !== idx);
+    linhasRef.current = next;
+    setLinhas(next);
+    if (removida) removerLinhaDoRascunho(removida.profissional_id);
   };
 
   const planilhaVazia =
@@ -627,29 +914,30 @@ function FrequenciaDetalhe() {
     if (!copiarDialog) return;
     const mapa = new Map<string, { profissional_id: string } & Record<string, number>>();
     copiarDialog.prevRows.forEach((r) => mapa.set(r.profissional_id, r));
-    setLinhas((prev) => {
-      const proximos = prev.map((l) => {
-        const eZero = ALL_NUM_FIELDS.every((f) => Number(l[f]) === 0);
-        if (!eZero) return l;
-        const src = mapa.get(l.profissional_id);
-        if (!src) return l;
-        const patch: Partial<Linha> = {};
-        for (const f of ALL_NUM_FIELDS) patch[f] = Number(src[f]) || 0;
-        return {
-          ...l,
-          ...patch,
-          status_linha: "pendente" as StatusLinha,
-          observacao_analise: null,
-          _dirty: true,
-        };
-      });
-      const idsAtuais = new Set(proximos.map((l) => l.profissional_id));
-      const faltantes = [...copiarDialog.prevProfIds].filter(
-        (pid) => !idsAtuais.has(pid) && (profissionais ?? []).some((p) => p.id === pid),
-      );
-      for (const pid of faltantes) proximos.push(novaLinha(pid, true, profMap.get(pid)));
-      return proximos;
+    const antesCopiar = linhasRef.current;
+    const proximos = antesCopiar.map((l) => {
+      const eZero = ALL_NUM_FIELDS.every((f) => Number(l[f]) === 0);
+      if (!eZero) return l;
+      const src = mapa.get(l.profissional_id);
+      if (!src) return l;
+      const patch: Partial<Linha> = {};
+      for (const f of ALL_NUM_FIELDS) patch[f] = Number(src[f]) || 0;
+      return {
+        ...l,
+        ...patch,
+        status_linha: "pendente" as StatusLinha,
+        observacao_analise: null,
+        _dirty: true,
+      };
     });
+    const idsAtuais = new Set(proximos.map((l) => l.profissional_id));
+    const faltantes = [...copiarDialog.prevProfIds].filter(
+      (pid) => !idsAtuais.has(pid) && (profissionais ?? []).some((p) => p.id === pid),
+    );
+    for (const pid of faltantes) proximos.push(novaLinha(pid, true, profMap.get(pid)));
+    checkpointRascunho(antesCopiar, proximos);
+    linhasRef.current = proximos;
+    setLinhas(proximos);
     setCopiarDialog(null);
     toast.success(`Valores de ${copiarDialog.prevLabel} copiados. Confira e clique em Salvar.`);
   };
@@ -722,26 +1010,26 @@ function FrequenciaDetalhe() {
       );
       return;
     }
-    setLinhas((prev) => {
-      const next = prev.map((l, idx) => {
-        const dr = idx - r;
-        if (dr < 0 || dr >= rows.length) return l;
-        if (!isRowEditable(l)) return l;
-        const cells = rows[dr];
-        const patch: Partial<Linha> = {};
-        cells.forEach((raw, dc) => {
-          const targetCol = c + dc;
-          if (targetCol >= colunas.length) return;
-          const v = raw.trim().replace(",", ".");
-          if (v === "") return;
-          patch[colunas[targetCol].field] = Number(v);
-        });
-        return { ...l, ...patch, _dirty: true };
+    const antesColar = linhasRef.current;
+    const next = antesColar.map((l, idx) => {
+      const dr = idx - r;
+      if (dr < 0 || dr >= rows.length) return l;
+      if (!isRowEditable(l)) return l;
+      const cells = rows[dr];
+      const patch: Partial<Linha> = {};
+      cells.forEach((raw, dc) => {
+        const targetCol = c + dc;
+        if (targetCol >= colunas.length) return;
+        const v = raw.trim().replace(",", ".");
+        if (v === "") return;
+        patch[colunas[targetCol].field] = Number(v);
       });
-      linhasRef.current = next;
-      autosaveRef.current.flush();
-      return next;
+      return { ...l, ...patch, _dirty: true };
     });
+    checkpointRascunho(antesColar, next);
+    linhasRef.current = next;
+    setLinhas(next);
+    void autosaveRef.current.saveNow();
     toast.success(`${rows.length} linha(s) coladas.`);
   };
 
@@ -754,13 +1042,15 @@ function FrequenciaDetalhe() {
   const autosaveRun = useCallback(async () => {
     const current = linhasRef.current;
     const dirty = current.filter((linha) => linha._dirty);
-    if (!dirty.length) return false;
+    const obsSnapshot = obsRef.current;
+    const obsEstavaPendente = obsPendenteRef.current;
+    // Nada pendente = já confirmado; não é falha de salvamento.
+    if (!dirty.length && !obsEstavaPendente) return true;
     const snapshot = new Map(dirty.map((linha) => [linha.profissional_id, JSON.stringify(linha)]));
     const result = await salvarFn({
       data: {
         frequencia_id: id,
-        observacoes: obsRef.current,
-        ids_manter: current.flatMap((linha) => (linha.id ? [linha.id] : [])),
+        observacoes: obsSnapshot,
         linhas: current.map((linha) => ({
           ...linha,
           id: linha.id ?? null,
@@ -771,18 +1061,23 @@ function FrequenciaDetalhe() {
       },
     });
     if (!result?.ok || result.processadas !== dirty.length) return false;
-    setLinhas((prev) => {
-      const next = prev.map((linha) =>
-        snapshot.get(linha.profissional_id) === JSON.stringify(linha)
-          ? { ...linha, _dirty: false, _new: false }
-          : linha,
-      );
-      linhasRef.current = next;
-      return next;
-    });
+    // Só limpa o pendente do que continua igual ao snapshot enviado; o que
+    // foi digitado durante a resposta permanece pendente para a próxima rodada.
+    const next = linhasRef.current.map((linha) =>
+      snapshot.get(linha.profissional_id) === JSON.stringify(linha)
+        ? { ...linha, _dirty: false, _new: false }
+        : linha,
+    );
+    linhasRef.current = next;
+    setLinhas(next);
+    // Só marca a observação como salva se nada foi digitado durante a resposta.
+    if (obsEstavaPendente && obsRef.current === obsSnapshot) {
+      obsBaseRef.current = obsSnapshot;
+      marcarObsPendente(false);
+    }
     void qc.invalidateQueries({ queryKey: ["frequencia", id] });
     return true;
-  }, [id, qc, salvarFn]);
+  }, [id, qc, salvarFn, marcarObsPendente]);
 
   const autosave = useAutosaveFolha({
     enabled: !!editable && !!canEditar,
@@ -792,66 +1087,99 @@ function FrequenciaDetalhe() {
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
 
+  const temAlteracoesPendentes = useCallback(
+    () =>
+      linhasRef.current.some((linha) => !!linha._dirty) ||
+      obsPendenteRef.current ||
+      autosaveRef.current.hasPending(),
+    [],
+  );
+
+  // Mesma proteção das grades: navegar tenta persistir antes de sair; se não
+  // confirmar, pergunta ao usuário. Fechar/recarregar a aba mostra o aviso
+  // nativo enquanto houver alteração pendente (a cópia local é a rede).
+  useBlocker({
+    shouldBlockFn: async () => {
+      if (!temAlteracoesPendentes()) return false;
+      const ok = await autosaveRef.current.saveNow();
+      if (ok && !temAlteracoesPendentes()) return false;
+      return !window.confirm(
+        "Não foi possível confirmar o salvamento das alterações. Deseja sair mesmo assim?",
+      );
+    },
+    enableBeforeUnload: () => temAlteracoesPendentes(),
+  });
+
+  useEffect(
+    () => () => {
+      if (temAlteracoesPendentes()) void autosaveRef.current.flush();
+    },
+    [temAlteracoesPendentes],
+  );
+
   const salvarMutation = useMutation({
     mutationFn: async () => {
-      const idsManter = linhas.filter((l) => l.id).map((l) => l.id!);
-      await salvarFn({
-        data: {
-          frequencia_id: id,
-          observacoes: obs,
-          ids_manter: idsManter,
-          linhas: linhas.map((l) => ({
-            id: l.id ?? null,
-            _new: !!l._new,
-            _dirty: !!l._dirty,
-            profissional_id: l.profissional_id,
-            dias_trabalhados: l.dias_trabalhados as any,
-            faltas_justificadas: l.faltas_justificadas as any,
-            faltas_injustificadas: l.faltas_injustificadas as any,
-            ferias: l.ferias as any,
-            licencas: l.licencas as any,
-            afastamentos: l.afastamentos as any,
-            horas_extras: l.horas_extras as any,
-            plantoes_extras: l.plantoes_extras as any,
-            adicional_noturno: l.adicional_noturno as any,
-            atestado: l.atestado as any,
-            he_50: l.he_50 as any,
-            he_100: l.he_100 as any,
-            sobreaviso: l.sobreaviso as any,
-            incentivo: l.incentivo as any,
-            licenca_premio: l.licenca_premio as any,
-            ferias_terco: l.ferias_terco as any,
-            ferias_integral: l.ferias_integral as any,
-            sal_sub_h: l.sal_sub_h as any,
-            aulas_suplementares: l.aulas_suplementares as any,
-            observacoes: l.observacoes ?? null,
-          })),
-        },
-      });
+      if (!temAlteracoesPendentes()) return;
+      // O botão Salvar usa a MESMA fila serial e a mesma proteção por
+      // snapshot do autosave (padrão das grades): não há duas escritas
+      // concorrentes e o que for digitado durante a resposta nunca é
+      // marcado como salvo sem ter sido enviado — fica pendente e a fila
+      // processa a rodada seguinte.
+      const ok = await autosaveRef.current.saveNow();
+      if (!ok) {
+        throw new Error(
+          "Não foi possível confirmar o salvamento. As alterações continuam pendentes nesta tela.",
+        );
+      }
     },
     onSuccess: () => {
-      setLinhas((prev) => {
-        const next = prev.map((linha) => ({ ...linha, _dirty: false, _new: false }));
-        linhasRef.current = next;
-        return next;
-      });
       qc.invalidateQueries({ queryKey: ["frequencia-profissional", id] });
       qc.invalidateQueries({ queryKey: ["frequencia", id] });
-      toast.success("Frequência salva");
+      if (temAlteracoesPendentes()) {
+        autosaveRef.current.schedule();
+        toast.success(
+          "Frequência salva. Alterações feitas durante o salvamento serão enviadas em seguida.",
+        );
+      } else {
+        toast.success("Frequência salva");
+      }
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const alterarStatusFn = useServerFn(alterarStatusFrequencia);
+  const invalidarCachesTramitacao = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["frequencia"] }),
+      qc.invalidateQueries({ queryKey: ["frequencias"] }),
+      qc.invalidateQueries({ queryKey: ["competencia-unidades-freq"] }),
+      qc.invalidateQueries({ queryKey: ["linhas-retificacao-efetivos"] }),
+      qc.invalidateQueries({ queryKey: ["linhas-retificacao-contratados"] }),
+      qc.invalidateQueries({ queryKey: ["aprovacoes-list"] }),
+      qc.invalidateQueries({ queryKey: ["frequencia-aprovacoes", id] }),
+      qc.invalidateQueries({ queryKey: ["frequencia-historico-retificacao"] }),
+      qc.invalidateQueries({ queryKey: ["frequencia-ultima-justificativa-retificacao", id] }),
+      qc.invalidateQueries({ queryKey: ["frequencia-justificativas-retificacao"] }),
+    ]);
+  };
   const statusMutation = useRetryMutation({
     retry: { operation: "frequencia.alterar_status" },
-    mutationFn: async (status: StatusFreq) => {
-      await alterarStatusFn({ data: { frequencia_id: id, status } });
+    mutationFn: async ({ status, observacoes }: { status: StatusFreq; observacoes?: string | null }) => {
+      if (status === "enviada") {
+        await confirmarPersistenciaAntesDoReenvio(
+          () => temAlteracoesPendentes(),
+          () => autosaveRef.current.saveNow(),
+          () => autosaveRef.current.hasPending(),
+        );
+      }
+      await alterarStatusFn({ data: { frequencia_id: id, status, observacoes: observacoes ?? null } });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["frequencia", id] });
-      qc.invalidateQueries({ queryKey: ["aprovacoes-list"] });
-      toast.success("Status atualizado");
+    onSuccess: async (_result, { status }) => {
+      await invalidarCachesTramitacao();
+      toast.success(frequencyStatusSuccessMessage(status));
+      setConfirmacaoStatus(null);
+      setMotivosDevolucao([]);
+      setDetalheDevolucao("");
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -859,6 +1187,42 @@ function FrequenciaDetalhe() {
   const canEnviar = has("frequencia.enviar");
   const canAprovar = has("frequencia.aprovar");
   const canRejeitar = has("frequencia.rejeitar");
+  const acaoStatusEmProcessamento = statusMutation.isPending || enviandoEAprovando;
+
+  const confirmarAcaoStatus = async () => {
+    const acao = confirmacaoStatus;
+    if (!acao || acaoStatusEmProcessamento) return;
+    if (acao === "enviar_e_aprovar") {
+      if (envioAprovacaoLock.current) return;
+      envioAprovacaoLock.current = true;
+      setEnviandoEAprovando(true);
+      try {
+        await confirmarPersistenciaAntesDoReenvio(
+          () => temAlteracoesPendentes(),
+          () => autosaveRef.current.saveNow(),
+          () => autosaveRef.current.hasPending(),
+        );
+        await alterarStatusFn({ data: { frequencia_id: id, status: "enviada" } });
+        await alterarStatusFn({ data: { frequencia_id: id, status: "aprovada" } });
+        await invalidarCachesTramitacao();
+        toast.success("Folha enviada e aprovada com sucesso");
+        setConfirmacaoStatus(null);
+      } catch (e) {
+        toast.error((e as Error).message ?? "Falha ao enviar e aprovar");
+      } finally {
+        envioAprovacaoLock.current = false;
+        setEnviandoEAprovando(false);
+      }
+      return;
+    }
+    statusMutation.mutate({
+      status: acao,
+      observacoes:
+        acao === "com_pendencias"
+          ? montarTextoDevolucao(motivosDevolucao, detalheDevolucao)
+          : null,
+    });
+  };
 
   const cu = frequencia?.competencia_unidades;
   const comp = cu?.competencias;
@@ -1125,47 +1489,131 @@ function FrequenciaDetalhe() {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <Button asChild variant="ghost" size="sm">
+    <div className="space-y-5">
+      <section className="rounded-2xl border border-border/70 bg-gradient-to-br from-card via-card to-muted/25 p-3 shadow-sm sm:p-4">
+        <Button asChild variant="ghost" size="sm" className="h-9 rounded-lg px-2">
           <Link to="/frequencias">
             <ArrowLeft className="mr-1 h-4 w-4" />
-            Voltar
+            Voltar para Gestão de Frequências
           </Link>
         </Button>
-        <div className="mt-2 flex items-start justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold">
+        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-2">
+            <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-primary">Folha de frequência · {(frequencia.tipo ?? "").toUpperCase()}</p>
+            <h1 className="break-words text-xl font-bold tracking-tight text-foreground sm:text-2xl">
               {cu?.unidades?.nome} — <span className="capitalize">{frequencia.tipo}</span>
             </h1>
-            <p className="text-sm text-muted-foreground">
-              Competência {comp ? `${String(comp.mes).padStart(2, "0")}/${comp.ano}` : "—"} ·{" "}
-              {linhas.length} profissional(is)
-              {diasUteis !== null && (
-                <>
-                  {" "}
-                  ·{" "}
-                  <span className="font-medium text-foreground">
-                    Dias úteis da competência: {diasUteis}
-                  </span>
-                </>
-              )}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="rounded-lg bg-muted/60 px-2.5 py-1.5">Competência {comp ? `${String(comp.mes).padStart(2, "0")}/${comp.ano}` : "—"}</span>
+              <span className="rounded-lg bg-muted/60 px-2.5 py-1.5">{linhas.length} profissional(is)</span>
+              {diasUteis !== null && <span className="rounded-lg bg-muted/60 px-2.5 py-1.5">Dias úteis: {diasUteis}</span>}
+            </div>
           </div>
-          <StatusBadge domain="frequencia" value={frequencia.status} />
+          <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge domain="frequencia" value={frequencia.status} />
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-9 rounded-lg"
+                onClick={() => setTrilhaAberta(true)}
+              >
+                <History className="mr-1.5 h-4 w-4" />
+                Histórico de tramitação
+              </Button>
+            </div>
+            {(frequencia.data_envio || frequencia.data_aprovacao) && (
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                {frequencia.data_envio && (
+                  <span>Enviada em {new Date(frequencia.data_envio).toLocaleString("pt-BR")}</span>
+                )}
+                {frequencia.data_aprovacao && (
+                  <span>Aprovada em {new Date(frequencia.data_aprovacao).toLocaleString("pt-BR")}</span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
 
       {prazoBloqueado && (
         <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <span>{MSG_PRAZO_ENCERRADO}</span>
         </div>
       )}
+      {statusEmRetificacao && (
+        <div role="alert" className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-4 text-sm text-amber-900 dark:text-amber-200">
+          <p className="font-semibold">Folha devolvida para correção</p>
+          {justificativaDevolucao && extrairMotivosDevolucao(justificativaDevolucao).length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {extrairMotivosDevolucao(justificativaDevolucao).map((motivo) => (
+                <span key={motivo} className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold">
+                  {motivo}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed">
+            {justificativaDevolucao
+              ? <>O que corrigir, registrado pelo RH: <span className="font-medium">{justificativaDevolucao}</span></>
+              : "Não há justificativa textual disponível no histórico desta devolução."}
+          </p>
+        </div>
+      )}
 
-      <div className="flex flex-wrap gap-2">
+      {rascunhoRecuperavel > 0 && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-2xl border border-warning/40 bg-warning-soft p-4 text-warning-soft-foreground shadow-sm sm:flex-row sm:items-start"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-warning/30 bg-background/70">
+            <ShieldAlert className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-1 text-sm">
+            <p className="font-semibold">Alterações recuperáveis neste navegador</p>
+            <p className="text-xs leading-relaxed">
+              {rascunhoRecuperavel}{" "}
+              {rascunhoRecuperavel === 1
+                ? "alteração possui"
+                : "alterações possuem"}{" "}
+              uma cópia local (linhas e/ou observação) ainda não confirmada pelo
+              servidor. A recuperação preserva os dados já salvos e respeita as
+              permissões atuais.
+            </p>
+            {!podeRestaurarRascunho && (
+              <p className="text-xs font-medium">
+                A recuperação está indisponível enquanto esta folha não puder ser editada.
+              </p>
+            )}
+          </div>
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-10 rounded-xl px-4"
+              disabled={!podeRestaurarRascunho}
+              onClick={restaurarRascunho}
+            >
+              <RotateCcw className="h-4 w-4" />
+              Restaurar
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-10 rounded-xl border-destructive/30 px-4 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              onClick={descartarRascunho}
+            >
+              <Trash2 className="h-4 w-4" />
+              Descartar cópia
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/70 bg-card p-3 shadow-sm sm:p-4">
         <AutosaveBadge status={autosave.status} onRetry={autosave.retry} />
         {canEditar && editable && (
-          <Button
+          <Button className="h-10 rounded-lg"
             size="sm"
             onClick={() => salvarMutation.mutate()}
             disabled={salvarMutation.isPending}
@@ -1174,17 +1622,17 @@ function FrequenciaDetalhe() {
             Salvar
           </Button>
         )}
-        {canEnviar && frequencia.status === "rascunho" && (
+        {canEnviar && ["rascunho", "devolvida", "com_pendencias"].includes(String(frequencia.status).toLowerCase()) && (
           <div className="flex flex-col">
-            <Button
+            <Button className="h-10 rounded-lg"
               size="sm"
               variant="default"
-              disabled={envioBloqueado}
+              disabled={envioBloqueado || acaoStatusEmProcessamento}
               title={envioBloqueado ? "Envio bloqueado: prazo da competência expirado" : undefined}
-              onClick={() => statusMutation.mutate("enviada")}
+              onClick={() => setConfirmacaoStatus("enviada")}
             >
-              <Send className="mr-1 h-4 w-4" />
-              Enviar para análise
+              {statusMutation.isPending && statusMutation.variables?.status === "enviada" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Send className="mr-1 h-4 w-4" />}
+              {statusEmRetificacao ? "Reenviar para análise" : "Enviar para análise"}
             </Button>
             {envioBloqueado && (
               <span className="mt-1 text-xs text-destructive">
@@ -1200,54 +1648,46 @@ function FrequenciaDetalhe() {
           </div>
         )}
         {canEnviar && canAprovar && frequencia.status === "rascunho" && (
-          <Button
+          <Button className="h-10 rounded-lg"
             size="sm"
             variant="default"
-            disabled={envioBloqueado || statusMutation.isPending}
+            disabled={envioBloqueado || acaoStatusEmProcessamento}
             title={
               envioBloqueado
                 ? "Envio bloqueado: prazo da competência expirado"
                 : "Envia e aprova em uma única etapa (perfil com autoridade plena)"
             }
-            onClick={async () => {
-              try {
-                await alterarStatusFn({ data: { frequencia_id: id, status: "enviada" } });
-                await alterarStatusFn({ data: { frequencia_id: id, status: "aprovada" } });
-                qc.invalidateQueries({ queryKey: ["frequencia", id] });
-                qc.invalidateQueries({ queryKey: ["aprovacoes-list"] });
-                toast.success("Folha enviada e aprovada");
-              } catch (e) {
-                toast.error((e as Error).message ?? "Falha ao enviar e aprovar");
-              }
-            }}
+            onClick={() => setConfirmacaoStatus("enviar_e_aprovar")}
           >
-            <CheckCircle2 className="mr-1 h-4 w-4" />
+            {enviandoEAprovando ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-1 h-4 w-4" />}
             Enviar e aprovar
           </Button>
         )}
         {canAprovar && (frequencia.status === "enviada" || frequencia.status === "em_analise") && (
-          <Button size="sm" variant="default" onClick={() => statusMutation.mutate("aprovada")}>
-            <CheckCircle2 className="mr-1 h-4 w-4" />
+          <Button className="h-10 rounded-lg" size="sm" variant="default" disabled={acaoStatusEmProcessamento}
+            onClick={() => setConfirmacaoStatus("aprovada")}>
+            {statusMutation.isPending && statusMutation.variables?.status === "aprovada" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-1 h-4 w-4" />}
             Aprovar
           </Button>
         )}
         {canRejeitar && (frequencia.status === "enviada" || frequencia.status === "em_analise") && (
-          <Button
+          <Button className="h-10 rounded-lg"
             size="sm"
             variant="destructive"
-            onClick={() => statusMutation.mutate("com_pendencias")}
+            disabled={acaoStatusEmProcessamento}
+            onClick={() => setConfirmacaoStatus("com_pendencias")}
           >
-            <XCircle className="mr-1 h-4 w-4" />
+            {statusMutation.isPending && statusMutation.variables?.status === "com_pendencias" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <XCircle className="mr-1 h-4 w-4" />}
             Retornar com pendências
           </Button>
         )}
 
-        <Button size="sm" variant="outline" onClick={exportarPDF} disabled={!temDadosParaExportar}>
+        <Button className="h-10 rounded-lg" size="sm" variant="outline" onClick={exportarPDF} disabled={!temDadosParaExportar}>
           <FileDown className="mr-1 h-4 w-4" />
           {isEfetivo ? "PDF Oficial" : "Exportar PDF"}
         </Button>
         {isEfetivo && (
-          <Button
+          <Button className="h-10 rounded-lg"
             size="sm"
             variant="outline"
             onClick={exportarExcelEfetivos}
@@ -1258,7 +1698,7 @@ function FrequenciaDetalhe() {
           </Button>
         )}
         {editable && canEditar && planilhaVazia && (
-          <Button size="sm" variant="outline" onClick={abrirCopiarPrevia}>
+          <Button className="h-10 rounded-lg" size="sm" variant="outline" onClick={abrirCopiarPrevia}>
             <Copy className="mr-1 h-4 w-4" />
             Copiar mês anterior
           </Button>
@@ -1278,7 +1718,7 @@ function FrequenciaDetalhe() {
       )}
 
       {frequencia?.competencia_unidade_id && (
-        <div className="rounded-lg border bg-card p-3">
+        <div className="rounded-2xl border border-border/70 bg-card p-3 shadow-sm sm:p-4">
           {reenvioPendente && (
             <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
               A gestão solicitou o reenvio de documentos desta folha. Envie os arquivos abaixo — a
@@ -1303,7 +1743,71 @@ function FrequenciaDetalhe() {
         </div>
       )}
 
-      <div className="rounded-lg border bg-card overflow-x-auto">
+      <Dialog open={!!confirmacaoStatus} onOpenChange={(open) => {
+        if (!open && !acaoStatusEmProcessamento) setConfirmacaoStatus(null);
+      }}>
+        <DialogContent className="max-h-[92dvh] max-w-lg overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {confirmacaoStatus === "enviar_e_aprovar" ? "Confirmar envio e aprovação"
+                : confirmacaoStatus === "enviada" ? (statusEmRetificacao ? "Confirmar reenvio para análise" : "Confirmar envio para análise")
+                  : confirmacaoStatus === "aprovada" ? "Confirmar aprovação institucional"
+                    : "Confirmar devolução com pendências"}
+            </DialogTitle>
+            <DialogDescription>Confira os dados abaixo antes de confirmar a ação. Nenhuma alteração será feita até a confirmação.</DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-border/70 bg-muted/30 p-4 text-sm">
+            <div className="col-span-2 min-w-0">
+              <p className="text-xs text-muted-foreground">Unidade</p>
+              <p className="truncate font-semibold" title={cu?.unidades?.nome ?? ""}>{cu?.unidades?.nome ?? "Unidade não identificada"}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Competência</p>
+              <p className="font-semibold tabular-nums">{comp ? `${String(comp.mes).padStart(2, "0")}/${comp.ano}` : "—"}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Tipo da folha</p>
+              <p className="font-semibold capitalize">{tipo ?? "—"}</p>
+            </div>
+            <div className="col-span-2">
+              <p className="text-xs text-muted-foreground">Profissionais afetados</p>
+              <p className="font-semibold tabular-nums">{linhas.length.toLocaleString("pt-BR")}</p>
+            </div>
+          </div>
+          {confirmacaoStatus === "com_pendencias" && (
+            <>
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">A folha será devolvida à unidade para correção, mantendo o registro da decisão na trilha existente.</p>
+              <DevolucaoGuiadaFields
+                motivos={motivosDevolucao}
+                onMotivos={setMotivosDevolucao}
+                detalhe={detalheDevolucao}
+                onDetalhe={setDetalheDevolucao}
+                disabled={acaoStatusEmProcessamento}
+              />
+            </>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setConfirmacaoStatus(null)} disabled={acaoStatusEmProcessamento}>Cancelar</Button>
+            <Button variant={confirmacaoStatus === "com_pendencias" ? "destructive" : "default"}
+              onClick={() => void confirmarAcaoStatus()}
+              disabled={acaoStatusEmProcessamento || !confirmacaoStatus || (confirmacaoStatus === "enviar_e_aprovar" && envioBloqueado) || (confirmacaoStatus === "com_pendencias" && !devolucaoGuiadaValida(motivosDevolucao, detalheDevolucao))}>
+              {acaoStatusEmProcessamento ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-1.5 h-4 w-4" />}
+              {acaoStatusEmProcessamento ? "Processando..." : confirmacaoStatus === "enviar_e_aprovar" ? "Confirmar envio e aprovação" : confirmacaoStatus === "enviada" ? (statusEmRetificacao ? "Confirmar reenvio" : "Confirmar envio") : confirmacaoStatus === "aprovada" ? "Confirmar aprovação" : "Confirmar devolução"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <TrilhaDialog
+        freqId={trilhaAberta ? id : null}
+        open={trilhaAberta}
+        onClose={() => setTrilhaAberta(false)}
+      />
+
+      <div className="overflow-x-auto rounded-2xl border border-border/70 bg-card shadow-sm custom-scrollbar">
+        <div className="flex items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground md:hidden">
+          Deslize a tabela horizontalmente para consultar todos os campos e ações.
+        </div>
         {loadingRows ? (
           <div className="p-8 text-center text-sm text-muted-foreground">Carregando...</div>
         ) : !linhas.length ? (
@@ -1311,8 +1815,8 @@ function FrequenciaDetalhe() {
             Nenhum profissional adicionado à planilha.
           </div>
         ) : (
-          <table className="w-full text-sm">
-            <thead className="border-b bg-muted/40">
+          <table aria-label="Lançamentos individuais da folha de frequência" className="w-full min-w-[980px] text-sm">
+            <thead className="sticky top-0 z-10 border-b bg-muted/95 backdrop-blur-sm">
               <tr className="text-left">
                 <th className="p-2">Profissional</th>
                 {isEfetivo && (
@@ -1343,7 +1847,7 @@ function FrequenciaDetalhe() {
               {linhas.map((l, idx) => {
                 const p = profMap.get(l.profissional_id);
                 return (
-                  <tr key={l.id ?? `new-${idx}`} className="border-b last:border-0">
+                  <tr key={l.id ?? `new-${idx}`} className="border-b border-border/60 transition-colors odd:bg-background even:bg-muted/[0.16] hover:bg-primary/[0.035] last:border-0">
                     <td className="p-2">
                       <div className="font-medium">
                         {p?.nome_completo ?? "Profissional indisponível"}
@@ -1474,7 +1978,17 @@ function FrequenciaDetalhe() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          aria-label="Remover linha"
+                          disabled={!l._new}
+                          title={
+                            l._new
+                              ? "Remover linha ainda não salva"
+                              : "Linha já salva não é apagada ao salvar. Para retirar, use a exclusão administrativa (Master)."
+                          }
+                          aria-label={
+                            l._new
+                              ? "Remover linha ainda não salva"
+                              : "Linha já salva: exclusão somente pela exclusão administrativa (Master)"
+                          }
                           onClick={() => removeLinha(idx)}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1504,13 +2018,26 @@ function FrequenciaDetalhe() {
       )}
 
       <div className="rounded-lg border bg-card p-3">
-        <label className="mb-2 block text-sm font-medium">Observações</label>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <label className="block text-sm font-medium">Observações</label>
+          {obsPendente && (
+            <span
+              role="status"
+              className="rounded-md bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-soft-foreground"
+            >
+              Alteração pendente de salvamento
+            </span>
+          )}
+        </div>
         <Textarea
           rows={3}
           value={obs}
           onChange={(e) => {
-            setObs(e.target.value);
-            obsRef.current = e.target.value;
+            const valor = e.target.value;
+            setObs(valor);
+            obsRef.current = valor;
+            marcarObsPendente(valor !== obsBaseRef.current);
+            checkpointRascunho(linhasRef.current, linhasRef.current, valor);
             autosave.schedule();
           }}
           onBlur={() => autosave.flush()}

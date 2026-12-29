@@ -27,9 +27,9 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
   const pendente = r.status === "enviada" || r.status === "em_analise";
 
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1.5">
+    <div role="group" aria-label="Ações da frequência" className="flex flex-wrap items-center justify-end gap-2">
       {r.tipo === "contratados" ? (
-        <Button asChild size="sm" variant="outline">
+        <Button asChild size="sm" variant="outline" className="h-9 rounded-lg">
           <Link
             to="/frequencia/contratados"
             search={{
@@ -38,12 +38,11 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
               setorId: r.setor_id ?? undefined,
             }}
           >
-            <Eye className="mr-1 h-4 w-4" />
-            Abrir
+            <Eye className="mr-1 h-4 w-4" /> Abrir
           </Link>
         </Button>
       ) : (
-        <Button asChild size="sm" variant="outline">
+        <Button asChild size="sm" variant="outline" className="h-9 rounded-lg">
           <Link
             to="/frequencia/efetivos"
             search={{
@@ -52,8 +51,7 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
               setorId: r.setor_id ?? undefined,
             }}
           >
-            <Eye className="mr-1 h-4 w-4" />
-            Abrir
+            <Eye className="mr-1 h-4 w-4" /> Abrir
           </Link>
         </Button>
       )}
@@ -62,6 +60,7 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
         <OfflineButton
           size="sm"
           variant="outline"
+          className="h-9 rounded-lg"
           onClick={() => h.onAcao(r.id, "em_analise", r.grupo_ids)}
           requireOnline
         >
@@ -70,7 +69,12 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
         </OfflineButton>
       )}
       {pendente && h.canAprovar && (
-        <OfflineButton size="sm" onClick={() => h.onAcao(r.id, "aprovar", r.grupo_ids)} requireOnline>
+        <OfflineButton
+          size="sm"
+          className="h-9 rounded-lg"
+          onClick={() => h.onAcao(r.id, "aprovar", r.grupo_ids)}
+          requireOnline
+        >
           <CheckCircle2 className="mr-1 h-4 w-4" />
           Aprovar
         </OfflineButton>
@@ -80,6 +84,7 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
           <OfflineButton
             size="sm"
             variant="outline"
+            className="h-9 rounded-lg"
             onClick={() => h.onAcao(r.id, "retornar", r.grupo_ids)}
             requireOnline
           >
@@ -89,6 +94,7 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
           <OfflineButton
             size="sm"
             variant="destructive"
+            className="h-9 rounded-lg"
             onClick={() => h.onAcao(r.id, "rejeitar", r.grupo_ids)}
             requireOnline
           >
@@ -100,27 +106,33 @@ export function AcoesFrequencia({ r, h }: { r: FreqRow; h: AcoesHandlers }) {
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="Mais ações">
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-9 w-9 rounded-lg"
+            title="Mais ações da folha"
+            aria-label="Mais ações da folha"
+          >
             <MoreVertical className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-48">
-          <DropdownMenuItem onSelect={() => h.onAnexos(r)}>
+        <DropdownMenuContent align="end" className="w-52 rounded-xl p-1">
+          <DropdownMenuItem className="cursor-pointer rounded-lg py-2" onSelect={() => h.onAnexos(r)}>
             <Upload className="mr-2 h-4 w-4" />
             Anexos
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => h.onTrilha(r)}>
+          <DropdownMenuItem className="cursor-pointer rounded-lg py-2" onSelect={() => h.onTrilha(r)}>
             <History className="mr-2 h-4 w-4" />
             Trilha de auditoria
           </DropdownMenuItem>
           {(h.canAprovar || h.canRejeitar) && (
-            <DropdownMenuItem onSelect={() => h.onLinhas(r)}>
+            <DropdownMenuItem className="cursor-pointer rounded-lg py-2" onSelect={() => h.onLinhas(r)}>
               <ListChecks className="mr-2 h-4 w-4" />
-              Linhas
+              Analisar linhas
             </DropdownMenuItem>
           )}
           {h.canReabrir && r.status === "aprovada" && h.onReabrir && (
-            <DropdownMenuItem onSelect={() => h.onReabrir?.(r)}>
+            <DropdownMenuItem className="cursor-pointer rounded-lg py-2" onSelect={() => h.onReabrir?.(r)}>
               <RotateCcw className="mr-2 h-4 w-4" />
               Reabrir para retificação
             </DropdownMenuItem>

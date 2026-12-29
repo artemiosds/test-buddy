@@ -9,6 +9,24 @@ import { politicaPrazoEnvio, folhasEmRetificacao, emRetificacao, STATUS_RETIFICA
 import { linhaEditavel, MSG_LINHA_BLOQUEADA } from "./edicao-linha";
 import { assertAcessoGlobal } from "./acesso-global.server";
 import { masterPodeEditarAprovada, statusAprovado, statusArquivado, linhaAprovadaEditavel } from "./edicao-folha-aprovada";
+import { versaoDesatualizada } from "./frequencia-concorrencia";
+import { lerMarcadorExclusaoContratado } from "./frequencia-exclusoes";
+import { fetchAllPages } from "./fetch-all-pages";
+
+// Sem range, o PostgREST corta no teto do servidor (padrão 1.000) sem avisar;
+// limites explícitos (1.000/5.000) cortavam do mesmo jeito. Toda consulta de
+// folha/consolidado que pode passar do teto lê página a página (ordenação
+// estável é responsabilidade de cada consulta abaixo).
+async function buscarTodas<T>(
+  loadPage: (from: number, to: number) => PromiseLike<{ data: readonly T[] | null | undefined; error?: unknown }>,
+): Promise<T[]> {
+  try {
+    return await fetchAllPages<T>(async (from, to) => await loadPage(from, to));
+  } catch (e: any) {
+    throw new Error(e?.message ?? "Erro ao consultar os dados da folha.");
+  }
+}
+
 
 // Contratados = vínculos não estatutários (comissionados vão na folha de efetivos).
 const NATUREZAS_CONTRATADO = [
@@ -24,6 +42,7 @@ const VAL = z.union([z.number(), z.string()]).default(0);
 
 const LinhaSchema = z.object({
   profissional_id: z.string().uuid(),
+  updated_at: z.string().nullable().optional(),
   status: z.enum(["rascunho", "enviada", "aprovada", "rejeitada", "com_pendencias", "devolvida", "em_analise", "arquivada"]).optional(),
   dias_trabalhados: VAL,
   dias_falta: VAL,
@@ -51,7 +70,7 @@ const EnviarSchema = z.object({
 
 
 const STATUS_FOLHAS_PENDENTES_ENVIO = ["rascunho", "com_pendencias", "rejeitada", "devolvida"] as const;
-const STATUS_FOLHAS_CONCLUIDAS_ENVIO = ["enviada", "em_analise", "aprovada", "aprovadas", "arquivada"] as const;
+const STATUS_FOLHAS_CONCLUIDAS_ENVIO = ["enviada", "em_analise", "aprovada", "aprovado", "aprovadas", "arquivada"] as const;
 
 function folhaPodeSerEnviada(status: unknown): boolean {
   return (STATUS_FOLHAS_PENDENTES_ENVIO as readonly string[]).includes(String(status ?? "rascunho").toLowerCase());
@@ -140,7 +159,7 @@ async function sincronizarCabecalhoGeralSeSetoresConcluidos(
     folhas.filter((f: any) => f.setor_id).map((f: any) => [String(f.setor_id), String(f.status ?? "rascunho").toLowerCase()]),
   );
   const todosConcluidos = setores.every((s: any) =>
-    (STATUS_FOLHAS_CONCLUIDAS_ENVIO as readonly string[]).includes(statusPorSetor.get(String(s.id)) ?? ""),
+    (STATUS_FOLHAS_CONCLUIDAS_ENVIO as readonly string[]).includes(String(statusPorSetor.get(String(s.id)) ?? "").trim().toLowerCase()),
   );
   if (!todosConcluidos) return;
 
@@ -203,13 +222,16 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
     const { supabase, userId } = context;
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_VISUALIZAR);
 
-    const { data: linhasHistoricas, error: historicasErr } = await supabase
-      .from("frequencias_contratados")
-      .select("profissional_id")
-      .eq("competencia_id", data.competencia_id)
-      .eq("unidade_id", data.unidade_id)
-      .is("deleted_at", null);
-    if (historicasErr) throw new Error(historicasErr.message);
+    const linhasHistoricas = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("frequencias_contratados")
+        .select("id, profissional_id")
+        .eq("competencia_id", data.competencia_id)
+        .eq("unidade_id", data.unidade_id)
+        .is("deleted_at", null)
+        .order("id")
+        .range(from, to),
+    );
 
     const profissionaisComFrequenciaNestaUnidade = [
       ...new Set((linhasHistoricas ?? []).map((l: any) => l.profissional_id as string)),
@@ -229,7 +251,8 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
         .from("profissionais")
         .select(selectProfissionais)
         .is("deleted_at", null)
-        .order("nome_completo");
+        .order("nome_completo")
+        .order("id");
     const aplicarFiltroSetor = (q: any) => {
       if (data.setor_id) {
         if (Array.isArray(data.setor_id)) q.in("setor_id", data.setor_id);
@@ -238,12 +261,12 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
       return q;
     };
 
-    const { data: profissionaisAtuais, error: atuaisErr } = await aplicarFiltroSetor(
-      criarConsultaProfissionais(),
-    )
-      .eq("unidade_id", data.unidade_id)
-      .not("status", "in", "(inativo)");
-    if (atuaisErr) throw new Error(atuaisErr.message);
+    const profissionaisAtuais = await buscarTodas<any>((from, to) =>
+      aplicarFiltroSetor(criarConsultaProfissionais())
+        .eq("unidade_id", data.unidade_id)
+        .not("status", "in", "(inativo)")
+        .range(from, to),
+    );
 
     // Consultar os históricos em lotes evita filtros id.in extensos e mantém
     // a mesma seleção de unidade/setor para as pessoas já lançadas na folha.
@@ -286,19 +309,40 @@ export const listarFolhaContratados = createServerFn({ method: "GET" })
     const profIds = (profs ?? []).map((p: any) => p.id);
     let freqs: any[] = [];
     if (profIds.length) {
-      const { data: fs, error: fErr } = await supabase
-        .from("frequencias_contratados")
-        .select("status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, profissional_id, competencia_id, unidade_id")
-        .eq("competencia_id", data.competencia_id)
-        .eq("unidade_id", data.unidade_id)
-        .in("profissional_id", profIds)
-        .is("deleted_at", null);
-      if (fErr) throw new Error(fErr.message);
+      const fs = await buscarTodas<any>((from, to) =>
+        supabase
+          .from("frequencias_contratados")
+          .select("id, status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, justificativa_devolucao, devolvida_em, devolvida_por, profissional_id, competencia_id, unidade_id, updated_at")
+          .eq("competencia_id", data.competencia_id)
+          .eq("unidade_id", data.unidade_id)
+          .in("profissional_id", profIds)
+          .is("deleted_at", null)
+          .order("id")
+          .range(from, to),
+      );
       freqs = fs ?? [];
     }
+
+    // Retiradas administrativas não voltam para a grade; o Master as restaura
+    // pela ferramenta própria. A linha removida permanece na tabela para auditoria.
+    const excluidas = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("frequencias_contratados")
+        .select("id, profissional_id, justificativa_devolucao")
+        .eq("competencia_id", data.competencia_id)
+        .eq("unidade_id", data.unidade_id)
+        .not("deleted_at", "is", null)
+        .order("id")
+        .range(from, to),
+    );
+    const excluidos = new Set(
+      (excluidas ?? [])
+        .filter((linha: any) => !!lerMarcadorExclusaoContratado(linha.justificativa_devolucao))
+        .map((linha: any) => linha.profissional_id as string),
+    );
     const byProf = new Map(freqs.map((f) => [f.profissional_id, f]));
 
-    return (profs ?? []).map((p: any) => ({
+    return (profs ?? []).filter((p: any) => !excluidos.has(p.id)).map((p: any) => ({
       profissional: {
         id: p.id,
         matricula: p.matricula,
@@ -336,10 +380,11 @@ export const listarConsolidadoContratados = createServerFn({ method: "POST" })
     await ensurePermission(supabase, userId, ACOES.FREQUENCIA_VISUALIZAR);
     await assertAcessoGlobal(supabase, userId);
 
-    const { data: allProfs, error: pErr } = await supabase
-      .from("profissionais")
-      .select(
-        `
+    const allProfs = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("profissionais")
+        .select(
+          `
         id, matricula, nome_completo, nome_social, cpf, status,
         banco, agencia, conta_corrente,
         cargo_id, funcao_id, setor_id, unidade_id,
@@ -349,11 +394,13 @@ export const listarConsolidadoContratados = createServerFn({ method: "POST" })
         unidades ( nome, sigla ),
         vinculos!inner ( natureza, nome )
       `,
-      )
-      .not("status", "in", "(inativo)")
-      .is("deleted_at", null)
-      .order("nome_completo");
-    if (pErr) throw new Error(pErr.message);
+        )
+        .not("status", "in", "(inativo)")
+        .is("deleted_at", null)
+        .order("nome_completo")
+        .order("id")
+        .range(from, to),
+    );
 
     const profs = (allProfs ?? []).filter((p: any) => {
       const natureza = p.vinculos?.natureza?.toLowerCase() || "";
@@ -372,20 +419,36 @@ export const listarConsolidadoContratados = createServerFn({ method: "POST" })
     let freqs: any[] = [];
     if (profIds.size) {
       // Sem filtro de IDs na URL (listas grandes causam 400 Bad Request).
-      const { data: fs, error: fErr } = await supabase
-        .from("frequencias_contratados")
-        .select(
-          "status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, profissional_id, competencia_id, unidade_id",
-        )
-        .eq("competencia_id", data.competencia_id)
-        .is("deleted_at", null)
-        .limit(5000);
-      if (fErr) throw new Error(fErr.message);
+      const fs = await buscarTodas<any>((from, to) =>
+        supabase
+          .from("frequencias_contratados")
+          .select(
+            "id, status, dias_trabalhados, dias_falta, atestado, he_50, he_100, adn, plantoes, sobreaviso, incentivo, observacoes, justificativa_devolucao, profissional_id, competencia_id, unidade_id",
+          )
+          .eq("competencia_id", data.competencia_id)
+          .is("deleted_at", null)
+          .order("id")
+          .range(from, to),
+      );
       freqs = (fs ?? []).filter((f: any) => profIds.has(f.profissional_id));
     }
+    const excluidasConsolidado = await buscarTodas<any>((from, to) =>
+      supabase
+        .from("frequencias_contratados")
+        .select("id, profissional_id, justificativa_devolucao")
+        .eq("competencia_id", data.competencia_id)
+        .not("deleted_at", "is", null)
+        .order("id")
+        .range(from, to),
+    );
+    const excluidosConsolidado = new Set(
+      (excluidasConsolidado ?? [])
+        .filter((linha: any) => !!lerMarcadorExclusaoContratado(linha.justificativa_devolucao))
+        .map((linha: any) => linha.profissional_id as string),
+    );
     const byProf = new Map(freqs.map((f) => [f.profissional_id, f]));
 
-    return profs.map((p: any) => ({
+    return profs.filter((p: any) => !excluidosConsolidado.has(p.id)).map((p: any) => ({
       profissional: {
         id: p.id,
         matricula: p.matricula,
@@ -499,6 +562,22 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
 
     // Existentes
     const profIds = data.linhas.map((l) => l.profissional_id);
+    if (profIds.length) {
+      const { data: excluidas, error: excluidasErr } = await supabase
+        .from("frequencias_contratados")
+        .select("profissional_id, justificativa_devolucao")
+        .eq("competencia_id", data.competencia_id)
+        .eq("unidade_id", data.unidade_id)
+        .in("profissional_id", profIds)
+        .not("deleted_at", "is", null);
+      if (excluidasErr) throw new Error(excluidasErr.message);
+      const bloqueados = (excluidas ?? []).filter(
+        (linha: any) => !!lerMarcadorExclusaoContratado(linha.justificativa_devolucao),
+      );
+      if (bloqueados.length) {
+        throw new Error("Há profissional retirado administrativamente desta competência. Restaure o lançamento pela ferramenta Master antes de tentar salvá-lo.");
+      }
+    }
     const { data: existentes, error: exErr } = await supabase
       .from("frequencias_contratados")
       .select("id, profissional_id, status, updated_at, created_by, aprovada_em, aprovada_por")
@@ -551,16 +630,12 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       }
 
       // Concorrência Otimista
-      if (ex?.updated_at && (l as any).updated_at) {
-        const bancoTime = new Date(ex.updated_at).getTime();
-        const clientTime = new Date((l as any).updated_at).getTime();
-        if (bancoTime > clientTime) {
-          throw new Error(`Conflito de edição: o registro do profissional foi atualizado por outro usuário. Recarregue a página.`);
-        }
+      if (ex && (!ex.updated_at || versaoDesatualizada(ex.updated_at, l.updated_at))) {
+        throw new Error(`Conflito de edição: o lançamento de ${l.profissional_id} mudou em outra sessão ou chegou sem versão. Recarregue a folha antes de salvar novamente.`);
       }
 
       // Validação de segurança: limite de dias no mês
-      const diasNoMes = new Date(Number(comp.ano), Number(comp.mes), 0).getDate();
+      const limiteDias = Math.max(30, new Date(Number(comp.ano), Number(comp.mes), 0).getDate());
       const toN = (v: any) => {
         if (typeof v === 'number') return v;
         const s = String(v || '').trim();
@@ -570,8 +645,8 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
         return isNaN(n) ? 0 : n;
       };
       const totalDias = toN(l.dias_trabalhados) + toN(l.dias_falta) + toN(l.atestado);
-      if (totalDias > diasNoMes) {
-        throw new Error(`O total de dias para o profissional (id: ${l.profissional_id}) excede os ${diasNoMes} dias do mês.`);
+      if (totalDias > limiteDias) {
+        throw new Error(`O total de dias para o profissional (id: ${l.profissional_id}) excede o limite de ${limiteDias} dias da competência.`);
       }
 
       const payload: Record<string, unknown> = {
@@ -613,14 +688,19 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       if (folhaAtualErr) throw new Error(folhaAtualErr.message);
       if (!emRetificacao(folhaAtual?.status)) throw new Error(MSG_PRAZO_ENCERRADO);
     }
+    let versoesSalvas: Array<{ profissional_id: string; updated_at: string }> = [];
     if (allRows.length) {
-      // Upsert atômico de todas as linhas (novas e existentes)
-      const { error } = await (supabase.from("frequencias_contratados") as any)
-        .upsert(allRows, { onConflict: "competencia_id, unidade_id, profissional_id" });
-      
+      // Mantém o upsert único do lote e devolve a versão atual para a próxima alteração.
+      const { data: gravadas, error } = await (supabase.from("frequencias_contratados") as any)
+        .upsert(allRows, { onConflict: "competencia_id, unidade_id, profissional_id" })
+        .select("profissional_id, updated_at");
       if (error) {
         console.error("[salvarFolhaContratados] Erro ao salvar frequencias_contratados:", error);
         throw new Error(`Erro ao salvar no banco: ${error.message} (Código: ${error.code})`);
+      }
+      versoesSalvas = (gravadas ?? []).filter((row: any) => !!row.updated_at);
+      if (versoesSalvas.length !== allRows.length) {
+        throw new Error("O servidor salvou a folha, mas não devolveu a versão de todos os lançamentos. Atualize a folha antes de continuar.");
       }
     }
 
@@ -644,7 +724,7 @@ export const salvarFolhaContratados = createServerFn({ method: "POST" })
       await tarefaSincronizacao;
     }
 
-    return { ok: true, processadas: allRows.length };
+    return { ok: true, processadas: allRows.length, versoes: versoesSalvas };
   });
 
 export const enviarFolhaContratados = createServerFn({ method: "POST" })

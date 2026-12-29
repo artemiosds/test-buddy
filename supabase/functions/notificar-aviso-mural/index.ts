@@ -94,7 +94,7 @@ Deno.serve(async (req) => {
         resultados.push({ email: destinatario.email, status: 'enviado' })
       } catch (err) {
         console.error(`Falha ao enviar e-mail para ${destinatario.email}:`, err)
-        resultados.push({ email: destinatario.email, status: 'falhou', error: err.message })
+        resultados.push({ email: destinatario.email, status: 'falhou', error: err instanceof Error ? err.message : String(err) })
       }
     }
 
@@ -116,6 +116,6 @@ Deno.serve(async (req) => {
     return json({ ok: true, resultados })
   } catch (err) {
     console.error('Erro na Edge Function:', err)
-    return json({ ok: false, error: err.message }, 500)
+    return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500)
   }
 })

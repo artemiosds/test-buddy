@@ -1,6 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { ACOES, ensurePermission } from "./authz.server";
+
+/**
+ * Importação de salários é dado salarial + escrita em profissionais:
+ * exige as duas permissões no servidor, em todas as funções deste arquivo.
+ * Autenticação sozinha não basta (o texto integral da folha vai ao provedor
+ * de IA e o salvamento grava valores salariais).
+ */
+async function ensureImportacaoSalarios(supabase: any, userId: string) {
+  await ensurePermission(supabase, userId, ACOES.PROFISSIONAL_DADOS_SALARIAIS);
+  await ensurePermission(supabase, userId, "profissional.editar");
+}
 
 /**
  * Interface para os dados salariais extraídos pela IA.
@@ -33,6 +45,7 @@ export const extrairSalariosPDF = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
+    await ensureImportacaoSalarios(context.supabase, context.userId);
     const { criarProvider, ProviderError } = await import("./ai-providers/runtime.server");
     const { lerCadeiaProvedores } = await import("./piso-ia-provedores.functions");
 
@@ -142,12 +155,21 @@ export const salvarSalariosImportados = createServerFn({ method: "POST" })
     })).parse(d)
   )
   .handler(async ({ data, context }) => {
+    await ensureImportacaoSalarios(context.supabase, context.userId);
     const supabase = context.supabase;
-    
-    // Processamento em lote (RPC ou loop dependendo da volumetria, aqui usaremos loop simples por segurança RLS)
-    const resultados = [];
+
+    if (data.length === 0) {
+      throw new Error("Nenhum item selecionado para salvar.");
+    }
+
+    // Processamento em lote (loop simples por segurança RLS).
+    // Conferência de linhas afetadas: update barrado pela RLS ou id
+    // inexistente retorna 0 linhas sem erro — isso é FALHA relatada,
+    // nunca sucesso. O resumo devolve conferido x gravado.
+    const falhas: Array<{ id: string; motivo: string }> = [];
+    let gravados = 0;
     for (const item of data) {
-      const { error } = await supabase
+      const { data: afetadas, error } = await supabase
         .from("profissionais")
         .update({
           salario_base: item.salario_base,
@@ -158,13 +180,24 @@ export const salvarSalariosImportados = createServerFn({ method: "POST" })
           gratificacao_incentivo: item.gratificacao_incentivo,
           vencimento_liquido: item.vencimento_liquido,
         })
-        .eq("id", item.id);
-      
-      resultados.push({ id: item.id, success: !error });
+        .eq("id", item.id)
+        .select("id");
+
+      if (error) {
+        falhas.push({ id: item.id, motivo: error.message });
+      } else if (!afetadas || afetadas.length === 0) {
+        falhas.push({
+          id: item.id,
+          motivo: "Nenhuma linha atualizada (registro fora do seu escopo ou inexistente).",
+        });
+      } else {
+        gravados += afetadas.length;
+      }
     }
 
-    return { 
-      total: data.length, 
-      sucesso: resultados.filter(r => r.success).length 
+    return {
+      total: data.length,
+      sucesso: gravados,
+      falhas,
     };
   });

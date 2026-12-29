@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { ACOES, EVENTOS, ensurePermission, emitEvento } from "./authz.server";
+import { ehExclusaoAdministrativa } from "./frequencia-exclusoes";
 import { orquestrarSincronizacao } from "./frequencia-sincronizacao.functions";
 import { ANEXO_MIMES_ACEITOS, ANEXO_TAMANHO_MAX } from "./anexos-linha";
 import { logger } from "./logger";
@@ -10,6 +11,8 @@ import { sendEmail, generateEmailTemplate } from "./email.server";
 import { obterAssinaturaInstitucionalAtual } from "./pdf-pipeline";
 import { assinarUrlDocumento } from "./storage-r2.server";
 import { assertPrazoEnvioPorFrequencia } from "./prazo-envio";
+import { validarConjuntoAprovacao } from "./aprovacao-conjunto";
+import type { Database } from "@/integrations/supabase/types";
 
 const NUM = z.union([z.number(), z.string()]).default(0);
 
@@ -44,7 +47,9 @@ const SalvarSchema = z.object({
   frequencia_id: z.string().uuid(),
   observacoes: z.string().nullable().optional(),
   linhas: z.array(LinhaSchema),
-  ids_manter: z.array(z.string().uuid()),
+  // Compatibilidade com clientes antigos: aceito, mas IGNORADO.
+  // Salvar nunca apaga linha ausente da lista (ver handler).
+  ids_manter: z.array(z.string().uuid()).optional(),
 });
 
 const PAYLOAD_FIELDS = [
@@ -89,13 +94,13 @@ export const salvarLinhasFrequencia = createServerFn({ method: "POST" })
     
     const comp = (freqInfo?.competencia_unidades as any)?.competencias;
     if (comp) {
-      const diasNoMes = new Date(Number(comp.ano), Number(comp.mes), 0).getDate();
+      const limiteDias = Math.max(30, new Date(Number(comp.ano), Number(comp.mes), 0).getDate());
       for (const l of dirty) {
         const total = Number(l.dias_trabalhados ?? 0) + Number(l.faltas_injustificadas ?? 0) + 
                       Number(l.faltas_justificadas ?? 0) + Number(l.atestado ?? 0) + 
                       Number(l.ferias ?? 0) + Number(l.licencas ?? 0) + Number(l.licenca_premio ?? 0);
-        if (total > diasNoMes) {
-          throw new Error(`O total de dias (${total}) para o profissional excede os ${diasNoMes} dias do mês.`);
+        if (total > limiteDias) {
+          throw new Error(`O total de dias (${total}) para o profissional excede o limite de ${limiteDias} dias da competência.`);
         }
       }
     }
@@ -113,17 +118,37 @@ export const salvarLinhasFrequencia = createServerFn({ method: "POST" })
       });
     const toUpdate = dirty.filter((l) => !l._new && l.id);
 
-    // Delete rows that existed but are no longer in the sheet
+    // Linhas ativas já gravadas nesta frequência.
+    // REGRA (não apagar dados): salvar NUNCA soft-deleta linha ausente da
+    // lista enviada pelo cliente. Linha criada por outro usuário após o
+    // carregamento, ou fora do filtro da tela, é preservada. Exclusão de
+    // linha só pela função explícita de exclusão administrativa (Master,
+    // com motivo e restauração) — nunca como efeito colateral do salvar.
     const { data: existentes, error: exErr } = await supabase
       .from("frequencia_profissional")
-      .select("id")
+      .select("id, profissional_id")
       .eq("frequencia_id", data.frequencia_id)
       .is("deleted_at", null);
     if (exErr) throw new Error(exErr.message);
     const idsExistentes = new Set((existentes ?? []).map(r => r.id));
     if (toUpdate.some(l => !idsExistentes.has(l.id!))) throw new Error("Linha não pertence à frequência informada.");
-    const kept = new Set(data.ids_manter);
-    const toDelete = (existentes ?? []).map((r) => r.id).filter((eid) => !kept.has(eid));
+
+    // Sinalização de duplicado (antes de qualquer gravação): inserir linha
+    // de profissional que já tem linha ativa nesta frequência, ou repetir o
+    // mesmo profissional no lote, é erro claro — nada é apagado nem gravado.
+    const profissionaisAtivos = new Set((existentes ?? []).map((r) => r.profissional_id));
+    const vistosNoLote = new Set<string>();
+    for (const l of dirty) {
+      if (vistosNoLote.has(l.profissional_id)) {
+        throw new Error("Profissional repetido na mesma folha. Recarregue a frequência e salve novamente — nenhuma linha foi alterada.");
+      }
+      vistosNoLote.add(l.profissional_id);
+    }
+    if (toInsert.some((r) => profissionaisAtivos.has(r.profissional_id as string))) {
+      throw new Error("Profissional já possui linha ativa nesta frequência. Recarregue a folha para ver o lançamento existente — nenhuma linha foi apagada ou duplicada.");
+    }
+    const idsEnviados = new Set(data.linhas.flatMap((l) => (l.id ? [l.id] : [])));
+    const linhasPreservadas = (existentes ?? []).filter((r) => !idsEnviados.has(r.id)).length;
 
     if (toInsert.length) {
       const { error } = await supabase.from("frequencia_profissional").insert(toInsert as never);
@@ -141,19 +166,12 @@ export const salvarLinhasFrequencia = createServerFn({ method: "POST" })
         .upsert(updates as never);
       if (error) throw new Error(error.message);
     }
-    if (toDelete.length) {
-      const { error } = await supabase
-        .from("frequencia_profissional")
-        .update({ deleted_at: new Date().toISOString(), deleted_by: userId } as never)
-        .in("id", toDelete);
-      if (error) throw new Error(error.message);
-    }
     const { error: fErr } = await supabase
       .from("frequencias")
       .update({ observacoes: data.observacoes ?? null, updated_by: userId } as never)
       .eq("id", data.frequencia_id);
     if (fErr) throw new Error(fErr.message);
-    return { ok: true, processadas: dirty.length };
+    return { ok: true, processadas: dirty.length, linhas_preservadas: linhasPreservadas };
   });
 
 const StatusEnum = z.enum([
@@ -741,7 +759,7 @@ export const inserirLinhasAuto = createServerFn({ method: "POST" })
     
     const { data: existentes, error: exErr } = await supabase
       .from("frequencia_profissional")
-      .select("id, profissional_id, deleted_at")
+      .select("id, profissional_id, deleted_at, detalhes")
       .eq("frequencia_id", data.frequencia_id)
       .in("profissional_id", data.profissional_ids);
     if (exErr) throw new Error(exErr.message);
@@ -750,7 +768,7 @@ export const inserirLinhasAuto = createServerFn({ method: "POST" })
       (existentes ?? []).filter((r: any) => !r.deleted_at).map((r: any) => r.profissional_id),
     );
     const paraReativar = (existentes ?? [])
-      .filter((r: any) => r.deleted_at)
+      .filter((r: any) => r.deleted_at && !ehExclusaoAdministrativa(r.detalhes))
       .map((r: any) => r.id as string);
 
     if (paraReativar.length) {
@@ -1083,15 +1101,15 @@ export const descartarAnexosPendentes = createServerFn({ method: "POST" })
 
 
 const AlterarStatusConjuntoSchema = z.object({
-  frequencia_ids: z.array(z.string().uuid()).min(1).max(100),
+  frequencia_ids: z.array(z.string().uuid()).min(2).max(100),
   status: StatusEnum,
   observacoes: z.string().nullable().optional(),
 });
 
 /**
- * Altera o status de uma submissão consolidada da unidade.
- * Valida o grupo inteiro antes de qualquer UPDATE e preserva uma trilha
- * individual por frequência física.
+ * Decide um envio consolidado sem criar um segundo fluxo de aprovação:
+ * revalida todas as folhas, sincroniza os mesmos metadados da aprovação
+ * individual e registra histórico/evento em cada registro físico.
  */
 export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1099,30 +1117,54 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const ids = [...new Set(data.frequencia_ids)];
+    if (ids.length !== data.frequencia_ids.length) {
+      throw new Error("O conjunto contém IDs repetidos. Atualize a lista antes de decidir.");
+    }
+
     const perm = PERM_STATUS[data.status];
     if (perm) await ensurePermission(supabase, userId, perm);
 
     const { data: freqs, error: fErr } = await supabase
       .from("frequencias")
-      .select("id, tipo, status, setor_id, competencia_unidade_id")
+      .select(`
+        id, tipo, status, setor_id, competencia_unidade_id,
+        competencia_unidades:competencia_unidade_id!inner(
+          unidade_id, competencia_id,
+          unidades:unidade_id(id, nome, email_institucional),
+          competencias:competencia_id(mes, ano, prazo_envio)
+        ),
+        perfis:perfis!frequencias_created_by_fkey(user_id, nome, user_email)
+      `)
       .in("id", ids)
       .is("deleted_at", null);
     if (fErr) throw new Error(fErr.message);
     if ((freqs ?? []).length !== ids.length) {
-      throw new Error("Uma ou mais folhas do conjunto não foram encontradas.");
+      throw new Error("Uma ou mais folhas do conjunto não foram encontradas ou estão fora do seu escopo.");
     }
 
-    const base = freqs![0] as any;
-    if ((freqs ?? []).some((f: any) =>
-      f.tipo !== base.tipo || f.competencia_unidade_id !== base.competencia_unidade_id
-    )) {
-      throw new Error("O conjunto contém folhas de unidades, competências ou tipos diferentes.");
+    const folhas = (freqs ?? []) as any[];
+    const verificacao = validarConjuntoAprovacao(folhas, data.status);
+    const base = verificacao.base as any;
+    const cu = base.competencia_unidades as any;
+    const unidadeId = cu?.unidade_id as string | undefined;
+    const competenciaId = cu?.competencia_id as string | undefined;
+    if (!unidadeId || !competenciaId) {
+      throw new Error("Não foi possível confirmar a unidade e a competência do envio consolidado.");
     }
 
-    // A submissão consolidada precisa conter a folha geral (setor_id nulo).
-    if (!(freqs ?? []).some((f: any) => !f.setor_id)) {
-      throw new Error("Conjunto inválido: folha geral da unidade não localizada.");
-    }
+    // Reconsulta as folhas físicas para impedir que um cliente envie uma
+    // seleção parcial (por exemplo, omitindo um setor ativo do mesmo envio).
+    const { data: irmas, error: irmasErr } = await supabase
+      .from("frequencias")
+      .select("id, setor_id, total_profissionais")
+      .eq("competencia_unidade_id", base.competencia_unidade_id)
+      .eq("tipo", base.tipo)
+      .is("deleted_at", null);
+    if (irmasErr) throw new Error(irmasErr.message);
+    const idsEsperados = (irmas ?? [])
+      .filter((folha: any) => !folha.setor_id || Number(folha.total_profissionais ?? 0) > 0)
+      .map((folha: any) => String(folha.id));
+    validarConjuntoAprovacao(folhas, data.status, idsEsperados);
 
     if (data.status === "aprovada") {
       const [{ count: pend }, { count: pendLinhas }] = await Promise.all([
@@ -1141,6 +1183,51 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
       if ((pend ?? 0) + (pendLinhas ?? 0) > 0) {
         throw new Error(`Existem ${(pend ?? 0) + (pendLinhas ?? 0)} pendência(s) não resolvida(s) no conjunto.`);
       }
+
+      // Mantém a checagem de duplicidade de Contratados da decisão individual.
+      if (base.tipo === "contratados") {
+        const { data: profs, error: profsErr } = await supabase
+          .from("frequencias_contratados")
+          .select("profissional_id, profissionais(nome_completo)")
+          .eq("competencia_id", competenciaId)
+          .eq("unidade_id", unidadeId)
+          .eq("status", "rascunho")
+          .is("deleted_at", null);
+        if (profsErr) throw new Error(profsErr.message);
+
+        for (const p of profs ?? []) {
+          const { data: duplicado, error: duplicadoErr } = await supabase.rpc("check_frequencia_duplicada", {
+            _profissional_id: p.profissional_id,
+            _competencia_id: competenciaId,
+          });
+          if (duplicadoErr) throw new Error(duplicadoErr.message);
+          if (duplicado) {
+            const profissional = (p as any).profissionais?.nome_completo ?? "Profissional";
+            throw new Error(`Frequência duplicada! ${profissional} já tem frequência aprovada em outra unidade neste mês.`);
+          }
+        }
+      }
+
+      // Executa a mesma sincronização prévia usada na aprovação individual,
+      // para cada cabeçalho físico do grupo (Geral e setores).
+      // Em Efetivos com divisão setorial, sincronizar a folha Geral como
+      // se fosse isolada poderia recalcular seu total usando somente suas
+      // linhas físicas e zerar o consolidado da unidade. Os setores são a
+      // fonte de detalhe; o cabeçalho Geral mantém o total validado no envio.
+      const folhasParaSincronizar = base.tipo === "efetivos" && folhas.some((folha: any) => !!folha.setor_id)
+        ? folhas.filter((folha: any) => !!folha.setor_id)
+        : folhas;
+      for (const folha of folhasParaSincronizar) {
+        await orquestrarSincronizacao({
+          data: {
+            evento: "FOLHA_APROVADA",
+            tipo: base.tipo as "efetivos" | "contratados",
+            competencia_id: competenciaId,
+            unidade_id: unidadeId,
+            setor_id: folha.setor_id ?? undefined,
+          },
+        });
+      }
     }
 
     const { data: perfil } = await supabase
@@ -1149,8 +1236,8 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
       .eq("id", (context as any).user?.user_metadata?.perfil_id || "")
       .maybeSingle();
 
-    const patch: Record<string, unknown> = { status: data.status, updated_by: userId };
     const agora = new Date().toISOString();
+    const patch: Record<string, unknown> = { status: data.status, updated_by: userId };
     if (data.status === "enviada") {
       patch.enviada_por = userId;
       patch.data_envio = agora;
@@ -1162,8 +1249,7 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
 
     let atualizadas: { id: string }[] = [];
     if (data.status === "devolvida" && base.tipo === "contratados") {
-      // Devolução consolidada de Contratados também precisa sincronizar, de
-      // forma atômica, os registros individuais da unidade/setores do grupo.
+      // A RPC mantém cabeçalhos e linhas individuais na mesma transação.
       const { data: rpcResult, error: devolucaoErr } = await (supabase as any).rpc(
         "devolver_frequencias_contratados_transacional",
         {
@@ -1177,27 +1263,120 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
       }
       atualizadas = ids.map((id) => ({ id }));
     } else {
+      // O orquestrador prévio pode confirmar "aprovada" quando todas as
+      // linhas já estão aprovadas. Aceitamos apenas esse avanço idempotente.
+      const statusAnterior = verificacao.statusAnterior as Database["public"]["Enums"]["status_frequencia"];
+      const statusPermitidos: Database["public"]["Enums"]["status_frequencia"][] = data.status === "aprovada"
+        ? [statusAnterior, "aprovada"]
+        : [statusAnterior];
       const { data: rowsAtualizadas, error: upErr } = await supabase
         .from("frequencias")
         .update(patch as never)
         .in("id", ids)
+        .in("status", statusPermitidos)
         .select("id");
       if (upErr) throw new Error(upErr.message);
       atualizadas = (rowsAtualizadas ?? []) as { id: string }[];
       if (atualizadas.length !== ids.length) {
-        throw new Error("Nem todas as folhas do conjunto puderam ser atualizadas.");
+        throw new Error("Uma folha do conjunto mudou de situação durante a decisão. Atualize a lista e tente novamente.");
+      }
+    }
+
+    // Assinatura institucional: cada folha física mantém seu próprio snapshot.
+    if (data.status === "aprovada") {
+      try {
+        const assinatura = await obterAssinaturaInstitucionalAtual(
+          base.tipo === "efetivos" ? "folha_efetivos" : "folha_contratados",
+          { unidadeId, perfilCodigo: perfil?.codigo || null },
+        );
+        if (assinatura) {
+          const snapshots = folhas.map((folha: any) => ({
+            frequencia_id: folha.id,
+            acao: "aprovar",
+            usuario_id: userId,
+            assinatura_id: assinatura.assinatura_id,
+            storage_path: assinatura.storage_path,
+            titular_nome: assinatura.titular_nome || "Não informado",
+            titular_cargo: assinatura.titular_cargo,
+            posicao_x: assinatura.posicao_x,
+            posicao_y: assinatura.posicao_y,
+            tamanho_percentual: assinatura.tamanho_percentual,
+            alinhamento: assinatura.alinhamento,
+            metadata: assinatura.metadata || {},
+          }));
+          const { error: snapshotErr } = await supabase
+            .from("frequencia_assinaturas_snapshot")
+            .upsert(snapshots as never, { onConflict: "frequencia_id, acao" });
+          if (snapshotErr) logger.error("snapshot.capture.failed", { error: snapshotErr, frequencia_ids: ids });
+        }
+      } catch (snapErr) {
+        logger.error("snapshot.capture.failed", { error: snapErr, frequencia_ids: ids });
+      }
+    }
+
+    // Rejeição/devolução gera uma notificação única para a unidade, mas cada
+    // folha física recebe sua própria pendência automática e trilha.
+    if (data.status === "rejeitada" || data.status === "devolvida") {
+      const geral = folhas.find((folha: any) => !folha.setor_id) ?? folhas[0];
+      const { notificarRejeicaoFolha } = await import("./notificar-rejeicao.server");
+      await notificarRejeicaoFolha({
+        frequenciaId: geral.id,
+        status: data.status,
+        justificativa: data.observacoes ?? null,
+        autorId: userId,
+      });
+
+      const { abrirPendenciaAutomatica } = await import("./pendencias-auto.server");
+      const prazo = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      for (const folha of folhas) {
+        await abrirPendenciaAutomatica({
+          titulo: data.status === "rejeitada"
+            ? "Folha de frequência rejeitada — correção necessária"
+            : "Folha de frequência devolvida para correção",
+          descricao: data.observacoes ?? "A folha precisa ser corrigida e reenviada.",
+          categoria: "folha",
+          prioridade: data.status === "rejeitada" ? "alta" : "media",
+          origem_tipo: `folha_${data.status}`,
+          origem_id: folha.id,
+          unidade_id: unidadeId,
+          competencia_id: competenciaId,
+          competencia_unidade_id: base.competencia_unidade_id,
+          frequencia_id: folha.id,
+          prazo,
+          sla_horas: 7 * 24,
+          autor_id: userId,
+          dados: { status_anterior: verificacao.statusAnterior, status_novo: data.status },
+        });
+      }
+    }
+
+    // Aprovação encerra pendências automáticas associadas a cada folha do grupo.
+    if (data.status === "aprovada") {
+      const { resolverPendenciaAutomatica } = await import("./pendencias-auto.server");
+      for (const folha of folhas) {
+        for (const origem of ["folha_rejeitada", "folha_devolvida", "prazo_envio_vencido"]) {
+          await resolverPendenciaAutomatica({
+            origem_tipo: origem,
+            origem_id: folha.id,
+            comentario: "Folha aprovada — pendência encerrada automaticamente.",
+            autor_id: userId,
+          });
+        }
       }
     }
 
     const label = ACAO_LABEL[data.status] ?? "Alteração de status";
-    const historicos = (freqs ?? []).map((f: any) => ({
-      frequencia_id: f.id,
-      status_anterior: f.status,
+    const foraPrazo = data.status === "enviada"
+      && !!cu?.competencias?.prazo_envio
+      && new Date() > new Date(cu.competencias.prazo_envio + "T23:59:59");
+    const acaoFinal = foraPrazo ? `${label} (FORA DO PRAZO)` : label;
+
+    const historicos = folhas.map((folha: any) => ({
+      frequencia_id: folha.id,
+      status_anterior: folha.status,
       status_novo: data.status,
-      acao: `${label} — envio consolidado da unidade`,
-      justificativa:
-        data.observacoes ??
-        `Ação aplicada ao envio consolidado da unidade (${ids.length} folhas).`,
+      acao: `${acaoFinal} — envio consolidado da unidade`,
+      justificativa: data.observacoes ?? `Ação aplicada ao envio consolidado da unidade (${ids.length} folhas).`,
       executado_por: userId,
       executado_nome: perfil?.nome || "Usuário HSM",
       executado_perfil: perfil?.codigo || "Indefinido",
@@ -1211,11 +1390,50 @@ export const alterarStatusFrequenciasConjunto = createServerFn({ method: "POST" 
     if (tipoEvento) {
       for (const id of ids) {
         await emitEvento(supabase, tipoEvento, "frequencia", id, {
+          status_anterior: verificacao.statusAnterior,
           status_novo: data.status,
           envio_consolidado_unidade: true,
         });
       }
     }
 
-    return { ok: true, atualizadas: ids.length };
+    // A aprovação comunica cada solicitante distinto uma única vez.
+    if (data.status === "aprovada") {
+      try {
+        const solicitantes = [...new Set(
+          folhas.map((folha: any) => folha.perfis?.user_email as string | null)
+            .filter((email): email is string => !!email && email.includes("@")),
+        )];
+        if (solicitantes.length) {
+          const unidadeNome = cu?.unidades?.nome || "Unidade não identificada";
+          const competenciaStr = cu?.competencias
+            ? `${String(cu.competencias.mes).padStart(2, "0")}/${cu.competencias.ano}`
+            : "—";
+          const baseUrl = process.env["VITE_APP_URL"] || "http://localhost:8080";
+          const html = generateEmailTemplate({
+            title: "Folha Aprovada",
+            message: `A folha consolidada de frequência da unidade ${unidadeNome} foi aprovada com sucesso.`,
+            ctaLabel: "Ver Detalhes",
+            ctaUrl: `${baseUrl}/aprovacoes`,
+            details: [
+              { label: "Unidade", value: unidadeNome },
+              { label: "Competência", value: competenciaStr },
+              { label: "Status", value: "Aprovada" },
+              { label: "Folhas", value: String(ids.length) },
+            ],
+          });
+          for (const email of solicitantes) {
+            await sendEmail({
+              to: email,
+              subject: `[Confirmação] Folha Aprovada: ${unidadeNome} - ${competenciaStr}`,
+              html,
+            });
+          }
+        }
+      } catch (emailErr) {
+        logger.error("email.trigger.failed", { error: emailErr, frequencia_ids: ids });
+      }
+    }
+
+    return { ok: true, atualizadas: atualizadas.length };
   });

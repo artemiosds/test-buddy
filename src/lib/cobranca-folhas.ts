@@ -5,7 +5,7 @@
 export type SituacaoFolha = { unidadeId: string; status: string };
 export type GestorCobranca = { id: string; diretor: boolean };
 
-const STATUS_ENVIADOS = new Set(["enviada", "aprovada", "em_analise", "arquivada"]);
+const STATUS_ENVIADOS = new Set(["enviada", "aprovada", "aprovado", "aprovadas", "em_analise", "arquivada"]);
 
 /**
  * Unidade sem folha é pendente. Com mais de uma folha, só está concluída
@@ -21,7 +21,7 @@ export function unidadesQuePrecisamEnviar(
   for (const folha of folhas) {
     if (!pendentes.has(folha.unidadeId)) continue;
     total.set(folha.unidadeId, (total.get(folha.unidadeId) ?? 0) + 1);
-    if (STATUS_ENVIADOS.has(folha.status))
+    if (STATUS_ENVIADOS.has(String(folha.status ?? "").trim().toLowerCase()))
       concluidas.set(folha.unidadeId, (concluidas.get(folha.unidadeId) ?? 0) + 1);
   }
   for (const unidadeId of [...pendentes]) {

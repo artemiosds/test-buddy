@@ -1,5 +1,6 @@
 import { useCurrentUser } from "./use-permissions";
-import { isDiretorUnidade, temAcessoGlobal } from "@/lib/auth-helpers";
+import { isDiretorUnidade } from "@/lib/auth-helpers";
+import { resolverEscopoUnidades, type EscopoUnidades } from "@/lib/escopo-unidades";
 import { useMemo, useEffect, useSyncExternalStore, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -61,23 +62,33 @@ export function useUnitScope() {
     [user],
   );
 
+  // Escopo tipado único: GLOBAL | UNIDADES | NENHUMA (ver escopo-unidades).
+  // GESTOR sem vínculo é GLOBAL (amplo); vínculo do MASTER restringe;
+  // sem vínculo e sem acesso amplo é NENHUMA — nunca "todas".
+  const escopo: EscopoUnidades = useMemo(
+    () => resolverEscopoUnidades(user ?? null),
+    [user],
+  );
+  const isGlobal = escopo.tipo === "GLOBAL";
+
   // Nomes das unidades (apenas para exibição). Nunca bloqueia a seleção.
+  // NENHUMA não consulta: lista vazia é o significado, não "todas".
   const { data: unidadesRows = [], isLoading: isLookupLoading } = useQuery({
-    queryKey: ["lookup-unidades-scope", user?.id, contextUnitIds.join(",")],
+    queryKey: ["lookup-unidades-scope", user?.id, escopo.tipo, contextUnitIds.join(",")],
     queryFn: async () => {
       let q = supabase
         .from("unidades")
         .select("id, nome, sigla")
         .is("deleted_at", null)
         .order("nome");
-      if (!user?.is_master && contextUnitIds.length > 0) {
-        q = q.in("id", contextUnitIds);
+      if (escopo.tipo === "UNIDADES") {
+        q = q.in("id", escopo.unidadeIds);
       }
       const { data, error } = await q;
       if (error) throw error;
       return data || [];
     },
-    enabled: !!user?.id,
+    enabled: !!user?.id && escopo.tipo !== "NENHUMA",
     staleTime: 5 * 60_000,
   });
 
@@ -86,18 +97,24 @@ export function useUnitScope() {
   const setSelectedUnitId = useCallback((id: string | null) => setGlobalUnitId(id), []);
 
   const isMaster = !!user?.is_master;
-  const isGlobal = isMaster || temAcessoGlobal(user?.perfil_codigo, user?.is_master);
 
   // Lista efetiva: linhas do banco quando disponíveis, senão placeholders a partir dos IDs do contexto.
   const unidadesList = useMemo(() => {
+    if (escopo.tipo === "NENHUMA") return [];
     if (unidadesRows.length > 0) return unidadesRows;
-    return contextUnitIds.map((id) => ({ id, nome: "Unidade vinculada", sigla: null as string | null }));
-  }, [unidadesRows, contextUnitIds]);
+    if (escopo.tipo === "UNIDADES") {
+      return escopo.unidadeIds.map((id) => ({ id, nome: "Unidade vinculada", sigla: null as string | null }));
+    }
+    return [];
+  }, [unidadesRows, escopo]);
 
+  // IDs permitidos: GLOBAL = todas as carregadas; UNIDADES = vinculadas;
+  // NENHUMA = [] (zero). Lista vazia nunca significa "todas" fora do GLOBAL.
   const allowedIds = useMemo(() => {
-    if (isGlobal) return unidadesList.map((u) => u.id);
-    return contextUnitIds.length > 0 ? contextUnitIds : unidadesList.map((u) => u.id);
-  }, [isGlobal, contextUnitIds, unidadesList]);
+    if (escopo.tipo === "GLOBAL") return unidadesList.map((u) => u.id);
+    if (escopo.tipo === "UNIDADES") return escopo.unidadeIds;
+    return [];
+  }, [escopo, unidadesList]);
 
   // AUTO-SELEÇÃO FORÇADA: diretor com unidades nunca fica sem unidade ativa.
   // MASTER pode ficar sem unidade ativa (Visão Global).
@@ -110,7 +127,7 @@ export function useUnitScope() {
     setGlobalUnitId(allowedIds[0]);
   }, [user, allowedIds, selectedUnitId, isGlobal]);
 
-  const scopeState = isGlobal ? "GLOBAL" : allowedIds.length > 0 ? "UNIT" : "NONE";
+  const scopeState = escopo.tipo === "GLOBAL" ? "GLOBAL" : escopo.tipo === "UNIDADES" ? "UNIT" : "NONE";
 
   return {
     isMaster,
@@ -119,13 +136,19 @@ export function useUnitScope() {
     unidadesPermitidas: allowedIds,
     unidadesList,
     scopeState,
+    escopo,
     hasMultipleUnits: allowedIds.length > 1,
     locked: !isMaster && allowedIds.length <= 1,
-    isLoading: isUserLoading || !user || (isLookupLoading && unidadesRows.length === 0 && contextUnitIds.length === 0),
+    isLoading: isUserLoading || !user || (escopo.tipo === "GLOBAL" && isLookupLoading && unidadesRows.length === 0),
     noScope: scopeState === "NONE",
-    isResolved: !!user && (allowedIds.length === 0 || !!selectedUnitId),
+    isResolved: !!user && (escopo.tipo !== "UNIDADES" || !!selectedUnitId),
     selectedUnitId,
     setSelectedUnitId,
-    unidadePadraoId: selectedUnitId || allowedIds[0] || null,
+    unidadePadraoId:
+      selectedUnitId === "all" && isGlobal
+        ? selectedUnitId
+        : selectedUnitId && allowedIds.includes(selectedUnitId)
+          ? selectedUnitId
+          : allowedIds[0] || null,
   };
 }

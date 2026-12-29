@@ -1,5 +1,4 @@
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link, retainSearchParams } from "@tanstack/react-router";
 import { useMemo } from "react";
 import {
@@ -28,6 +27,7 @@ import { useUnitScope } from "@/hooks/use-unit-scope";
 import { useIntelligence } from "@/hooks/use-intelligence";
 import { buildWorkforceAlertItems } from "@/lib/workforce-alerts";
 import { EmptyState, KpiCard, PageHeader, StatusBadge, FilterBar } from "@/components/shared";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { PermissionGate } from "@/components/permission-gate";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
@@ -56,13 +56,14 @@ import {
   WORKFORCE_FILTER_KEYS,
   type WorkforceFilters,
 } from "@/lib/workforce-filters";
+import { formatWorkforceCompetenciaLabel } from "@/lib/workforce-dashboard";
 
-export const Route = createFileRoute("/_authenticated/gestao-pessoas/")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/gestao-pessoas/")({ 
   validateSearch: workforceFiltersValidator,
   search: { middlewares: [retainSearchParams([...WORKFORCE_FILTER_KEYS])] },
   head: () => ({
     meta: [
-      { title: "Dashboard Executivo — Gestão da Saúde" },
+      { title: "Resumo da Secretaria — Gestão da Saúde" },
       {
         name: "description",
         content: "Visão executiva consolidada de pessoas, estrutura e operação.",
@@ -115,6 +116,11 @@ function DashboardExecutivo() {
   const navigate = useNavigate();
 
   const competenciaLabel = (mes: number, ano: number) => `${String(mes).padStart(2, "0")}/${ano}`;
+  const periodoLabel = formatWorkforceCompetenciaLabel(
+    a.competenciaId,
+    competenciasQ.data,
+    competenciaAtiva,
+  );
 
   const status = a.statusBreakdown.data ?? {};
   // Regra institucional única de contagem (src/lib/kpis-forca-trabalho.ts).
@@ -157,7 +163,8 @@ function DashboardExecutivo() {
     <div className="p-4 md:p-6">
       <AtalhosGestaoSaude />
       <PageHeader
-        title={isMasterUser ? "Dashboard Executivo (Secretaria)" : "Dashboard Executivo (Unidade)"}
+        eyebrow="Pessoas e unidades · Visão geral"
+        title={isMasterUser ? "Resumo da Secretaria" : "Resumo da sua unidade"}
         description={
           isMasterUser
             ? "Visão consolidada de pessoas, estrutura e operação de toda a rede em tempo real."
@@ -172,8 +179,8 @@ function DashboardExecutivo() {
               relatorioPainelAbnt({
                 arquivo: "dashboard-executivo",
                 titulo: isMasterUser
-                  ? "Dashboard Executivo (Secretaria)"
-                  : "Dashboard Executivo (Unidade)",
+                  ? "Resumo da Secretaria"
+                  : "Resumo da sua unidade",
                 subtitulo: "Visão consolidada de pessoas, estrutura e operação",
                 filtros: [
                   {
@@ -325,12 +332,35 @@ function DashboardExecutivo() {
         </FilterBar>
       </div>
 
-      <Section title="Blocos funcionais">
+      <nav aria-label="Atalhos para seções do painel" className="mt-4 overflow-x-auto">
+        <div className="flex min-w-max flex-wrap gap-2 pb-1">
+          {[
+            { id: "blocos-funcionais", label: "Acessos rápidos" },
+            { id: "tendencias", label: "Tendências" },
+            { id: "pessoas", label: "Pessoas" },
+            { id: "estrutura", label: "Estrutura" },
+            { id: "operacao", label: "Operação" },
+            { id: "integridade-inteligencia", label: "Integridade" },
+            { id: "alertas-forca-trabalho", label: "Alertas" },
+            { id: "distribuicao", label: "Distribuição" },
+          ].map((item) => (
+            <a
+              key={item.id}
+              href={`#${item.id}`}
+              className="inline-flex min-h-8 items-center rounded-full border border-border/70 bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:border-primary/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
+      </nav>
+
+      <Section id="blocos-funcionais" title="Blocos funcionais">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
           <BlockCard
             to="/sala-situacao"
             title="Visão Executiva"
-            description="Sala de Situação, Dashboard RH e Indicadores."
+            description="Situação das unidades, resumo de pessoal e indicadores."
             icon={<LayoutDashboard className="h-5 w-5" />}
             accent="📊"
           />
@@ -358,7 +388,7 @@ function DashboardExecutivo() {
         </div>
       </Section>
 
-      <Section title="Tendências (vs. período anterior)">
+      <Section id="tendencias" title="Tendências (vs. período anterior)">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <TendenciaKpi label="Horas extras" tendencia={intel.tendencias.horasExtras} invertBad />
           <TendenciaKpi label="Faltas" tendencia={intel.tendencias.faltas} invertBad />
@@ -371,13 +401,14 @@ function DashboardExecutivo() {
         </div>
       </Section>
 
-      <Section title="Pessoas">
+      <Section id="pessoas" title="Pessoas">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard
             label="Total de profissionais"
             value={n(kpisSit.total || a.totalProfessionals.data)}
             loading={a.totalProfessionals.isLoading}
             icon={<Users className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: {} as never })}
           />
           <KpiCard
             label="Ativos"
@@ -386,6 +417,7 @@ function DashboardExecutivo() {
             loading={a.kpisSituacao.isLoading}
             tone="success"
             icon={<UserCheck className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "ativos" } as never })}
           />
           <KpiCard
             label="Disponível p/ Escala"
@@ -393,6 +425,7 @@ function DashboardExecutivo() {
             hint="Em exercício pleno hoje"
             loading={a.kpisSituacao.isLoading}
             icon={<UserCheck className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "disponivel" } as never })}
           />
           <KpiCard
             label="Afastados"
@@ -401,18 +434,21 @@ function DashboardExecutivo() {
             loading={a.kpisSituacao.isLoading}
             tone="warning"
             icon={<UserMinus className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "afastados" } as never })}
           />
           <KpiCard
             label="Férias"
             value={n(status["ferias"])}
             loading={a.statusBreakdown.isLoading}
             icon={<Umbrella className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "ferias" } as never })}
           />
           <KpiCard
             label="Licença prêmio"
             value={n(status["licenca_premio"])}
             loading={a.statusBreakdown.isLoading}
             icon={<FileText className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "licenca_premio" } as never })}
           />
           <KpiCard
             label="Desligados"
@@ -420,6 +456,7 @@ function DashboardExecutivo() {
             loading={a.statusBreakdown.isLoading}
             tone="danger"
             icon={<UserX className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/profissionais", search: { situacao: "desligados" } as never })}
           />
           <KpiCard
             label="Efetivos"
@@ -436,13 +473,14 @@ function DashboardExecutivo() {
         </div>
       </Section>
 
-      <Section title="Estrutura">
+      <Section id="estrutura" title="Estrutura">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard
             label="Total de unidades"
             value={n(a.totalUnidades.data)}
             loading={a.totalUnidades.isLoading}
             icon={<Building2 className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/unidades" })}
           />
           <KpiCard
             label="Total de setores"
@@ -457,23 +495,26 @@ function DashboardExecutivo() {
             value={n(a.totalCargos.data)}
             loading={a.totalCargos.isLoading}
             icon={<Briefcase className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/cargos-funcoes" })}
           />
           <KpiCard
             label="Total de funções"
             value={n(a.totalFuncoes.data)}
             loading={a.totalFuncoes.isLoading}
             icon={<Tag className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/cargos-funcoes" })}
           />
         </div>
       </Section>
 
-      <Section title="Operação">
+      <Section id="operacao" title="Operação">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard
             label="Pendências abertas"
             value={n(a.pendencias.data)}
             loading={a.pendencias.isLoading}
             icon={<AlertCircle className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/pendencias", search: { status: "aberta" } as never })}
           />
           <KpiCard
             label="Horas extras (total)"
@@ -481,6 +522,7 @@ function DashboardExecutivo() {
             loading={a.loading}
             hint="Somatório do período ativo"
             icon={<Clock className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/frequencias" })}
           />
           <KpiCard
             label="Faltas (total)"
@@ -488,16 +530,18 @@ function DashboardExecutivo() {
             loading={a.loading}
             hint="Somatório do período ativo"
             icon={<AlertCircle className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/frequencias" })}
           />
           <KpiCard
             label="Período ativo"
-            value={a.competenciaId ? "—" : "—"}
+            value={periodoLabel}
             icon={<CalendarRange className="h-4 w-4" />}
+            onClick={() => navigate({ to: "/competencias" })}
           />
         </div>
       </Section>
 
-      <Section title="Integridade & Inteligência">
+      <Section id="integridade-inteligencia" title="Integridade & Inteligência">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <IntegridadeCard
             integridade={intel.integridade}
@@ -521,12 +565,14 @@ function DashboardExecutivo() {
         </div>
       </Section>
 
-      <Section title="Alertas de Força de Trabalho" icon={<ShieldAlert className="h-4 w-4" />}>
-        {a.alertas.isLoading ? (
-          <div className="rounded-md border p-4 text-sm text-muted-foreground">
-            Carregando alertas…
-          </div>
-        ) : alertItems.every((i) => i.count === 0) ? (
+      <Section id="alertas-forca-trabalho" title="Alertas de Força de Trabalho" icon={<ShieldAlert className="h-4 w-4" />}>
+        <QueryFeedback
+          loading={a.alertas.isLoading}
+          error={a.alertas.isError}
+          onRetry={() => a.alertas.refetch()}
+          label="os alertas da força de trabalho"
+        />
+        {!a.alertas.isLoading && !a.alertas.isError && (alertItems.every((i) => i.count === 0) ? (
           <EmptyState
             title="Nenhum alerta ativo"
             description="Todos os cadastros críticos estão preenchidos."
@@ -562,10 +608,10 @@ function DashboardExecutivo() {
               </div>
             ))}
           </div>
-        )}
+        ))}
       </Section>
 
-      <Section title="Distribuição">
+      <Section id="distribuicao" title="Distribuição">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {isMasterUser && (
             <DistribuicaoTable
@@ -612,9 +658,9 @@ function BlockCard({
   return (
     <Link
       to={to}
-      className="hover-lift group flex items-start gap-3 rounded-md border bg-card p-3 transition hover:border-primary/40 hover:bg-accent/40"
+      className="hover-lift group flex items-start gap-3 rounded-xl border border-border/70 bg-card p-4 shadow-sm transition hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
         {icon}
       </span>
       <div className="min-w-0 flex-1">
@@ -630,19 +676,26 @@ function BlockCard({
 }
 
 function Section({
+  id,
   title,
   icon,
   children,
 }: {
+  id?: string;
   title: string;
   icon?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const headingId = id ? `${id}-heading` : undefined;
   return (
-    <section className="mt-6">
-      <div className="mb-2 flex items-center gap-2">
+    <section
+      id={id}
+      aria-labelledby={headingId}
+      className="mt-6 scroll-mt-24 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5"
+    >
+      <div className="mb-4 flex items-center gap-2 border-b border-border/70 pb-3">
         {icon}
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+        <h2 id={headingId} className="text-sm font-semibold tracking-tight text-foreground">
           {title}
         </h2>
       </div>
@@ -661,8 +714,8 @@ function DistribuicaoTable({
   loading?: boolean;
 }) {
   return (
-    <div className="rounded-md border">
-      <div className="border-b px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+    <div className="overflow-hidden rounded-xl border border-border/70 bg-background">
+      <div className="border-b border-border/70 bg-muted/30 px-4 py-3 text-xs font-semibold tracking-wide text-foreground">
         {title}
       </div>
       {loading ? (
@@ -673,10 +726,10 @@ function DistribuicaoTable({
         <table className="w-full text-sm">
           <tbody>
             {rows.map((r, i) => (
-              <tr key={r.id} className="border-b last:border-0">
-                <td className="w-10 px-3 py-2 text-muted-foreground">{i + 1}</td>
-                <td className="px-3 py-2">{r.nome}</td>
-                <td className="w-24 px-3 py-2 text-right font-medium tabular-nums">
+              <tr key={r.id} className="border-b border-border/60 transition-colors odd:bg-muted/20 hover:bg-accent/40 last:border-0">
+                <td className="w-12 px-4 py-3 text-xs tabular-nums text-muted-foreground">{i + 1}</td>
+                <td className="px-4 py-3 font-medium">{r.nome}</td>
+                <td className="w-24 px-4 py-3 text-right font-semibold tabular-nums">
                   {r.total.toLocaleString("pt-BR")}
                 </td>
               </tr>

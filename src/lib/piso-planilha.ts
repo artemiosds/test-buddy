@@ -1,5 +1,8 @@
 import * as XLSXNamespace from "xlsx-js-style";
 import type * as XLSX from "xlsx-js-style";
+import {
+  FORMATO_MOEDA_ZERO_BRANCO, formatarCpfPontuado, nomeMaiusculas,
+} from "./piso-nomes-arquivos";
 
 /**
  * xlsx-js-style é CommonJS: em SSR o namespace pode vir empacotado em `.default`,
@@ -64,8 +67,14 @@ export type LinhaPlanilha = {
 /** Incentivo (auxílio) parametrizável por categoria. */
 export type MapaIncentivos = Partial<Record<string, number>>;
 
+/**
+ * Sem incentivo padrão automático (decisão de Artemio, 28/12/2026): o
+ * incentivo do enfermeiro NÃO é preenchido pelo sistema quando ausente na
+ * origem. Mantido apenas por compatibilidade de importação, sempre zerado;
+ * um mapa explícito via `opts.incentivos` continua sendo respeitado.
+ */
 export const INCENTIVOS_PADRAO: MapaIncentivos = {
-  ENFERMEIRO: 2068.79,
+  ENFERMEIRO: 0,
   TECNICO_ENFERMAGEM: 0,
   AUXILIAR_ENFERMAGEM: 0,
 };
@@ -96,10 +105,29 @@ const ESTILO_TOTAIS = {
   border: BORDAS,
 };
 
-const money = (v: number | null | undefined): Cell => ({ t: "n", v: num(v), z: MOEDA });
-const formula = (f: string): Cell => ({ t: "n", f, z: MOEDA });
+/** Célula em branco (zero = branco em todas as planilhas do Piso). */
+const branco = (): Cell => ({ t: "z" } as unknown as Cell);
+const money = (v: number | null | undefined): Cell =>
+  num(v) === 0 ? branco() : { t: "n", v: num(v), z: MOEDA };
+/** Fórmula real; resultado zero aparece em branco (zero = branco). */
+const formula = (f: string, v?: number): Cell =>
+  ({ t: "n", f, ...(v === undefined ? {} : { v }), z: FORMATO_MOEDA_ZERO_BRANCO });
 const texto = (v: string | null | undefined): Cell => ({ t: "s", v: v ?? "" });
-const inteiro = (v: number | null | undefined): Cell => ({ t: "n", v: num(v) });
+const inteiro = (v: number | null | undefined): Cell =>
+  num(v) === 0 ? branco() : { t: "n", v: num(v) };
+/** Só dígitos — CNES/CBO e o CPF do piso-enfermagem final vão sem máscara. */
+const soDigitos = (v: string | null | undefined) => (v ?? "").replace(/\D+/g, "");
+/** CPF como texto de 11 dígitos (recupera o zero à esquerda perdido). */
+const cpfTexto = (v: string | null | undefined): Cell => {
+  const d = soDigitos(v);
+  return { t: "s", v: d.length === 10 || d.length === 11 ? d.padStart(11, "0") : d, z: "@" };
+};
+/** CPF com pontuação como texto — só na FOPAG (guia operacional). */
+const cpfPontuadoTexto = (v: string | null | undefined): Cell =>
+  ({ t: "s", v: formatarCpfPontuado(v), z: "@" });
+/** CNES/CBO como texto só de dígitos (formato "@" preserva zero à esquerda). */
+const codigoTexto = (v: string | null | undefined): Cell =>
+  ({ t: "s", v: soDigitos(v), z: "@" });
 
 function montarSheet(
   matriz: Cell[][],
@@ -207,7 +235,8 @@ export function ehLotacaoHMO(lotacao: string | null | undefined): boolean {
   return /\bH\W*M\W*O\b/.test(n) || /HOSPITAL MUNICIPAL DE ORIXIMINA/.test(n);
 }
 
-const moneyBr = (v: number | null | undefined): Cell => ({ t: "n", v: num(v), z: MOEDA_BR });
+const moneyBr = (v: number | null | undefined): Cell =>
+  num(v) === 0 ? branco() : { t: "n", v: num(v), z: MOEDA_BR };
 const formulaBr = (f: string): Cell => ({ t: "n", f, z: MOEDA_BR });
 
 type OpcoesContratados = {
@@ -219,10 +248,12 @@ type OpcoesContratados = {
   comTotais?: boolean;
 };
 
-function valorIncentivo(p: LinhaPlanilha, incentivos: MapaIncentivos): number {
+function valorIncentivo(p: LinhaPlanilha, incentivos?: MapaIncentivos): number {
+  // Sem incentivo padrão automático: ausente na origem = branco (zero).
+  // Só um mapa explícito do chamador (opts.incentivos) preenche por categoria.
   return p.incentivo !== null && p.incentivo !== undefined
     ? Number(p.incentivo)
-    : num(incentivos[p.categoria ?? ""]);
+    : num(incentivos?.[p.categoria ?? ""]);
 }
 
 /**
@@ -236,7 +267,7 @@ function celulaInsalubridade(p: LinhaPlanilha, r: number, pInsal: number): Cell 
 }
 
 function abaHMSDS(linhas: LinhaPlanilha[], opts: OpcoesContratados) {
-  const incentivos = { ...INCENTIVOS_PADRAO, ...(opts.incentivos ?? {}) };
+  const incentivos = opts.incentivos;
   const pInsal = opts.percentualInsalubridade ?? 0.2;
   const pIss = opts.percentualIss ?? 0.05;
   const comTotais = opts.comTotais === true && linhas.length > 0;
@@ -246,7 +277,7 @@ function abaHMSDS(linhas: LinhaPlanilha[], opts: OpcoesContratados) {
     const r = i + 2; // linha 1 = cabeçalho
     matriz.push([
       texto(p.nome),
-      texto(p.cpf),
+      cpfTexto(p.cpf),
       texto(p.lotacao ?? "HMSDS"),
       texto(p.cargo),
       inteiro(p.dias ?? 30),
@@ -280,7 +311,7 @@ function abaHMSDS(linhas: LinhaPlanilha[], opts: OpcoesContratados) {
 }
 
 function abaHMO(linhas: LinhaPlanilha[], opts: OpcoesContratados) {
-  const incentivos = { ...INCENTIVOS_PADRAO, ...(opts.incentivos ?? {}) };
+  const incentivos = opts.incentivos;
   const pInsal = opts.percentualInsalubridade ?? 0.2;
   const pIss = opts.percentualIss ?? 0.05;
   const comTotais = opts.comTotais === true && linhas.length > 0;
@@ -290,7 +321,7 @@ function abaHMO(linhas: LinhaPlanilha[], opts: OpcoesContratados) {
     const r = i + 2;
     matriz.push([
       texto(p.nome),
-      texto(p.cpf),
+      cpfTexto(p.cpf),
       texto(p.lotacao ?? "H.M.O"),
       texto(p.cargo),
       inteiro(p.dias ?? 30),
@@ -391,7 +422,7 @@ export function gerarPlanilhaEfetivos(
     const r = i + 2;
     matriz.push([
       texto(p.nome),
-      texto(p.cpf),
+      cpfTexto(p.cpf),
       texto(p.matricula ?? ""),
       texto(p.lotacao),
       texto(p.cargo),
@@ -464,14 +495,16 @@ export function gerarPlanilhaEfetivos(
 }
 
 // ---------------------------------------------------------------------------
-// Modelo CALCULO PISO ENFERMAGEM (arquivo oficial "CALCULO_PISO_FOPAG")
-//   • A1:U2 → título mesclado; A3 (faixa "Funcionario"); linha 4 = cabeçalho
-//   • Q = SUM(B:P) por linha  |  T = SUM(R:S) por linha
-//   • Última linha "TOTAL" com SUM das colunas Q, T e U
+// Modelo CALCULO PISO ENFERMAGEM (arquivo CALCULO_PISO_FOPAG_MM_AAAA.xlsx)
+//   • A = CPF com pontuação (texto), B = NOME DO PROFISSIONAL em maiúsculas
+//   • A1:V2 → título mesclado; linha 4 = cabeçalho, dados a partir da linha 5
+//   • R = SUM(C:Q) por linha  |  U = SUM(S:T) por linha  |  V = ADN
+//   • Última linha "TOTAIS" com SUM de C..V; zero = branco
 // ---------------------------------------------------------------------------
 
 export const CABECALHO_CALCULO_PISO = [
   "CPF",
+  "NOME DO PROFISSIONAL",
   "AUX. FINANC.",
   "TEMPO DE SERV.",
   "INSALUBRIDADE",
@@ -487,7 +520,7 @@ export const CABECALHO_CALCULO_PISO = [
   "GRAT. NIVEL SUP.",
   "INCENTIVOS",
   "AUX. FIN. PISO",
-  "TOTAL  POSITIVOS",
+  "TOTAL POSITIVOS",
   "INSS",
   "IRRF",
   "TOTAL DESCONTO",
@@ -495,7 +528,7 @@ export const CABECALHO_CALCULO_PISO = [
 ];
 
 const LARGURA_CALCULO_PISO = [
-  18, 14, 15, 15, 12, 14, 12, 12, 12, 13, 13, 13, 14, 16, 13, 14, 16, 12, 12, 15, 12,
+  18, 42, 14, 15, 15, 12, 14, 12, 12, 12, 13, 13, 13, 14, 16, 13, 14, 16, 12, 12, 15, 12,
 ];
 
 /** Célula monetária que fica em branco quando não há valor (como no modelo). */
@@ -521,8 +554,15 @@ export function gerarPlanilhaCalculoPiso(
 
   linhas.forEach((p, i) => {
     const r = PRIMEIRA + i;
+    const positivas = [
+      p.incentivo, p.tempo_servico, p.insalubridade,
+      p.hora_extra_50 ?? p.hora_extra, p.hora_extra_100,
+      p.plantao ?? p.plantao_sobreaviso, p.sobreaviso, p.vale_transporte,
+      p.gratificacoes, p.complementacao,
+    ].reduce<number>((soma, v) => soma + (Number(v) || 0), 0);
     matriz.push([
-      texto(p.cpf ?? ""),
+      cpfPontuadoTexto(p.cpf),
+      texto(nomeMaiusculas(p.nome)),
       moedaOuVazio(p.incentivo),
       moedaOuVazio(p.tempo_servico),
       moedaOuVazio(p.insalubridade),
@@ -538,24 +578,24 @@ export function gerarPlanilhaCalculoPiso(
       moedaOuVazio(null), // GRAT. NIVEL SUP.
       moedaOuVazio(null), // INCENTIVOS
       moedaOuVazio(p.complementacao), // AUX. FIN. PISO
-      formula(`SUM(B${r}:P${r})`), // TOTAL POSITIVOS
+      formula(`SUM(C${r}:Q${r})`, positivas), // TOTAL POSITIVOS
       moedaOuVazio(p.inss),
       moedaOuVazio(p.irrf),
-      formula(`SUM(R${r}:S${r})`), // TOTAL DESCONTO
+      formula(`SUM(S${r}:T${r})`, (Number(p.inss) || 0) + (Number(p.irrf) || 0)), // TOTAL DESCONTO
       moedaOuVazio(p.adicional_noturno), // ADN
     ]);
   });
 
   const ultima = PRIMEIRA + linhas.length - 1;
   if (linhas.length > 0) {
-    const total: Cell[] = [texto("TOTAL")];
-    for (let c = 1; c <= 20; c++) {
+    const total: Cell[] = [({ t: "z" } as unknown as Cell), texto("TOTAIS")];
+    for (let c = 2; c <= 21; c++) {
       const col = XL.utils.encode_col(c);
-      total.push(
-        col === "Q" || col === "T" || col === "U"
-          ? formula(`SUM(${col}${PRIMEIRA}:${col}${ultima})`)
-          : ({ t: "z" } as unknown as Cell),
-      );
+      const v = matriz.slice(4).reduce((soma, row) => {
+        const val = row[c]?.v;
+        return soma + (typeof val === "number" ? val : 0);
+      }, 0);
+      total.push(formula(`SUM(${col}${PRIMEIRA}:${col}${ultima})`, v));
     }
     matriz.push(total);
   }
@@ -593,13 +633,13 @@ export function gerarPlanilhaCalculoPiso(
   });
   ws["!cols"] = LARGURA_CALCULO_PISO.map((w) => ({ wch: w }));
   ws["!merges"] = [
-    { s: { r: 0, c: 0 }, e: { r: 1, c: 20 } },
-    { s: { r: 2, c: 1 }, e: { r: 2, c: 20 } },
+    { s: { r: 0, c: 0 }, e: { r: 1, c: 21 } },
+    { s: { r: 2, c: 1 }, e: { r: 2, c: 21 } },
   ];
   ws["!freeze"] = { xSplit: 0, ySplit: 4 };
 
   const wb = XL.utils.book_new();
-  XL.utils.book_append_sheet(wb, ws, "Planilha1");
+  XL.utils.book_append_sheet(wb, ws, "CALCULO_PISO_ENFERMAGEM");
   if (opts.competencia) wb.Props = { Title: `Cálculo Piso ${opts.competencia}` };
   return escrever(wb);
 }
@@ -629,12 +669,9 @@ const LARGURA_PISO_ENFERMAGEM = [18.4, 19.7, 8, 36.4, 24, 16, 21.1, 20.7, 23.4, 
 const FORMATO_VALOR = "#,##0.00_);(#,##0.00)";
 const FORMATO_JORNADA = "#,##0_);(#,##0)";
 
-/** Só dígitos — o modelo oficial não aceita máscara no CPF/CNES/CBO. */
-const soDigitos = (v: string | null | undefined) => (v ?? "").replace(/\D+/g, "");
-
 const valorOficial = (v: number | null | undefined): Cell =>
-  v === null || v === undefined || Number.isNaN(Number(v))
-    ? ({ t: "z" } as unknown as Cell)
+  v === null || v === undefined || Number.isNaN(Number(v)) || Number(v) === 0
+    ? branco()
     : { t: "n", v: Number(v), z: FORMATO_VALOR };
 
 export function gerarPlanilhaPisoEnfermagem(
@@ -645,11 +682,11 @@ export function gerarPlanilhaPisoEnfermagem(
 
   for (const p of linhas) {
     matriz.push([
-      texto(soDigitos(p.cpf)),
-      texto(soDigitos(p.cnes)),
-      texto(soDigitos(p.cbo)),
-      p.carga_horaria === null || p.carga_horaria === undefined
-        ? ({ t: "z" } as unknown as Cell)
+      cpfTexto(p.cpf),
+      codigoTexto(p.cnes),
+      codigoTexto(p.cbo),
+      p.carga_horaria === null || p.carga_horaria === undefined || Number(p.carga_horaria) === 0
+        ? branco()
         : { t: "n", v: Number(p.carga_horaria), z: FORMATO_JORNADA },
       valorOficial(p.salario_base),
       valorOficial(p.insalubridade),

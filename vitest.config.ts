@@ -7,6 +7,7 @@ import tsconfigPaths from "vite-tsconfig-paths";
 export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
+    exclude: ["e2e/**"],
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     globals: false,
     setupFiles: ["src/test/setup.ts"],

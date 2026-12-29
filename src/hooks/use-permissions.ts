@@ -71,7 +71,7 @@ export function usePermissions() {
   });
 
   const rpcFallbackQuery = useQuery({
-    queryKey: ["my-permissions-fallback"],
+    queryKey: ["my-permissions-fallback", userQuery.data?.id],
     queryFn: async (): Promise<string[]> => {
       const { data, error } = await supabase.rpc("get_my_permissions");
       if (error) throw error;
@@ -82,6 +82,7 @@ export function usePermissions() {
   });
 
   const codes = useMemo(() => {
+    if (!userQuery.data || userQuery.isError) return new Set<string>();
     const jwtPerms = userQuery.data?.app_metadata?.permissions;
     if (Array.isArray(jwtPerms)) {
       return new Set(jwtPerms as string[]);
@@ -90,7 +91,7 @@ export function usePermissions() {
       return new Set(rpcFallbackQuery.data);
     }
     return new Set<string>();
-  }, [userQuery.data, rpcFallbackQuery.data]);
+  }, [userQuery.data, userQuery.isError, rpcFallbackQuery.data]);
 
   const has = (code: string) => codes.has(code);
   const hasAny = (list: string[]) => list.some((c) => codes.has(c));
@@ -100,6 +101,9 @@ export function usePermissions() {
   return { 
     ...userQuery,
     isLoading: userQuery.isLoading || (needsRefresh && rpcFallbackQuery.isLoading),
+    isError: userQuery.isError || (needsRefresh && rpcFallbackQuery.isError),
+    isSuccess: userQuery.isSuccess && (!needsRefresh || rpcFallbackQuery.isSuccess),
+    error: userQuery.error ?? (needsRefresh ? rpcFallbackQuery.error : null),
     isFallback: needsRefresh,
     codes, 
     has, 

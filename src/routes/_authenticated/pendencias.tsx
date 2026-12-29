@@ -1,5 +1,5 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
-import { createFileRoute } from "@tanstack/react-router";
+import { ordenarPendenciasPagina, type PendenciaOrdem } from "@/lib/pendencias-presentation";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { z } from "zod";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   listPendencias,
   contarPendenciasAbertas,
+  comparativoPendencias,
   criarPendencia,
   getPendencia,
   atribuirPendencia,
@@ -27,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { EmptyState, StatusBadge } from "@/components/shared";
+import { EmptyState, StatusBadge, KpiCard as SharedKpiCard } from "@/components/shared";
 import { statusLabel, statusOptions } from "@/lib/status";
 import { formatDate as fmtDate, formatDateTime as fmtDateTime } from "@/lib/formatters";
 import { Textarea } from "@/components/ui/textarea";
@@ -81,10 +82,20 @@ import {
   Flag,
   Loader2,
 } from "lucide-react";
-import { usePermissions } from "@/hooks/use-permissions";
+import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
 import { ANEXO_ACCEPT, validarArquivoAnexo, formatarBytes } from "@/lib/anexos-linha";
+import {
+  BotaoCompararMesAnterior,
+  PainelComparativoMesAnterior,
+} from "@/components/relatorios/comparativo-mes-anterior";
+import {
+  formatarValorComparativo,
+  formatarVariacaoPct,
+  linhasExportacaoComparativo,
+} from "@/lib/comparativo-relatorios";
+import { montarComparativoPendencias } from "@/lib/pendencias-comparativo";
 
 const PAGE_SIZE = 50;
 
@@ -95,12 +106,14 @@ const searchSchema = z.object({
   unidade_id: z.string().uuid().optional(),
   responsavel_id: z.string().uuid().optional(),
   atrasadas: z.boolean().optional(),
+  vencendo: z.boolean().optional(),
+  abertas: z.boolean().optional(),
   page: z.number().int().min(1).optional(),
   q: z.string().optional(),
   id: z.string().uuid().optional(),
 });
 
-export const Route = createFileRoute("/_authenticated/pendencias")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/pendencias")({ 
   head: () => ({
     meta: [
       { title: "Pendências Institucionais | Gestão Saúde" },
@@ -203,6 +216,10 @@ function PendenciasPage() {
   const perms = usePermissions();
   const qc = useQueryClient();
   const [novaAberta, setNovaAberta] = useState(false);
+  const [compararAtivo, setCompararAtivo] = useState(false);
+  const [ordem, setOrdem] = useState<PendenciaOrdem>("recentes");
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
+  const { data: user } = useCurrentUser();
 
   const unidades = useUnidades();
   const usuarios = useUsuarios();
@@ -215,6 +232,8 @@ function PendenciasPage() {
     unidade_id: search.unidade_id ?? null,
     responsavel_id: search.responsavel_id ?? null,
     somente_atrasadas: search.atrasadas ?? null,
+    somente_abertas: search.abertas ?? null,
+    somente_vencendo: search.vencendo ?? null,
     q: search.q ?? null,
     limit: PAGE_SIZE,
     offset: (page - 1) * PAGE_SIZE,
@@ -232,7 +251,27 @@ function PendenciasPage() {
     queryFn: () => contarFn({ data: { unidade_id: search.unidade_id ?? null } }),
   });
 
+  // Comparativo mês corrente × mês anterior: só consulta quando ligado,
+  // no mesmo escopo de unidade/permissão da lista. Erro aqui não afeta a
+  // lista atual (consulta separada).
+  const comparativoFn = useServerFn(comparativoPendencias);
+  const comparativoQuery = useQuery({
+    queryKey: ["pendencias", "comparativo", search.unidade_id ?? null],
+    queryFn: () => comparativoFn({ data: { unidade_id: search.unidade_id ?? null } }),
+    enabled: compararAtivo,
+  });
+  const comparativo = useMemo(() => {
+    if (!compararAtivo || !comparativoQuery.data) return null;
+    return montarComparativoPendencias(
+      (comparativoQuery.data as any).rows ?? [],
+      (comparativoQuery.data as any).historico ?? [],
+      new Date(),
+      (status) => statusLabel("pendencia", status),
+    );
+  }, [compararAtivo, comparativoQuery.data]);
+
   const rows: any[] = (list.data as any)?.rows ?? [];
+  const rowsApresentadas = ordenarPendenciasPagina(rows, ordem);
   const total: number = (list.data as any)?.total ?? 0;
   const totalPaginas = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -254,7 +293,29 @@ function PendenciasPage() {
   const nomeUsuario = (id?: string | null) =>
     (usuarios.data ?? []).find((u: any) => u.id === id)?.nome_completo ?? "—";
 
+  const rotuloItemComparativo = (item: {
+    numero: string;
+    titulo: string;
+    unidade_id: string | null;
+    detalhe: string;
+  }) => `${item.numero} — ${item.titulo} (${nomeUnidade(item.unidade_id)}; ${item.detalhe})`;
+
+  const avisoComparativo = comparativo
+    ? [
+        "Critério: a tela não tem competência, então o mês de referência é o mês corrente (America/Sao_Paulo), comparado ao mês anterior, no mesmo escopo de unidade da tela; filtros de status/categoria/prioridade/busca da lista não alteram o comparativo.",
+        "Novas por aberta_em; resolvidas por resolvida_em ou evento de resolução do histórico; em aberto reconstruído pelas datas de abertura/resolução/cancelamento; atrasadas pelo prazo atualmente cadastrado.",
+        (comparativoQuery.data as any)?.truncado
+          ? "Atenção: volume acima do limite de leitura do comparativo — números podem estar incompletos."
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : null;
+
+  const canExportPendencias = !!user?.is_master || perms.has("pendencia.exportar");
+
   function exportarExcel() {
+    if (!canExportPendencias) return;
     void (async () => {
       const XLSX = await import("xlsx-js-style");
       const dados = rows.map((p) => ({
@@ -270,6 +331,39 @@ function PendenciasPage() {
       }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dados), "Pendências");
+      // Comparativo vai junto quando ligado, sob a mesma trava
+      // (pendencia.exportar) já conferida acima.
+      if (comparativo) {
+        XLSX.utils.book_append_sheet(
+          wb,
+          XLSX.utils.json_to_sheet(
+            linhasExportacaoComparativo(
+              comparativo.linhas,
+              comparativo.rotuloAtual,
+              comparativo.rotuloAnterior,
+            ),
+          ),
+          "Comparativo mês anterior",
+        );
+        const listas = [
+          ...comparativo.listas.entraram.map((i) => ({ Lista: "Entraram (criadas no mês)", ...i })),
+          ...comparativo.listas.sairam.map((i) => ({ Lista: "Saíram (resolvidas/canceladas no mês)", ...i })),
+          ...comparativo.listas.mudaram.map((i) => ({ Lista: "Mudaram (status/prioridade)", ...i })),
+        ].map((i) => ({
+          Lista: i.Lista,
+          Número: i.numero,
+          Título: i.titulo,
+          Unidade: nomeUnidade(i.unidade_id),
+          Detalhe: i.detalhe,
+        }));
+        XLSX.utils.book_append_sheet(
+          wb,
+          XLSX.utils.json_to_sheet(
+            listas.length ? listas : [{ Lista: "Sem registros no mês de referência" }],
+          ),
+          "Entraram saíram mudaram",
+        );
+      }
       XLSX.writeFile(wb, "pendencias-institucionais.xlsx", { bookType: "xlsx" });
     })();
   }
@@ -287,11 +381,16 @@ function PendenciasPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={exportarExcel} disabled={!rows.length}>
+          <BotaoCompararMesAnterior
+            ativo={compararAtivo}
+            onToggle={() => setCompararAtivo((v) => !v)}
+          />
+          <Button variant="outline" size="sm" onClick={exportarExcel} disabled={!canExportPendencias || !rows.length} title={canExportPendencias ? undefined : "Sem permissão para exportar"}>
             <Download className="mr-1 h-4 w-4" />
             Excel
           </Button>
           <BotaoRelatorioAbnt
+            permissaoExportar="pendencia.exportar"
             label="Imprimir PDF (ABNT)"
             variant="outline"
             disabled={!rows.length}
@@ -320,6 +419,7 @@ function PendenciasPage() {
                   },
                   { label: "Unidade", valor: search.unidade_id ? nomeUnidade(search.unidade_id) : "Todas" },
                   { label: "Somente atrasadas", valor: search.atrasadas ? "Sim" : "Não" },
+                  { label: "Vencendo em 72h", valor: search.vencendo ? "Sim" : "Não" },
                 ],
                 kpis: [
                   { label: "Total no filtro", valor: total },
@@ -361,6 +461,51 @@ function PendenciasPage() {
                       fmtDate(p.prazo),
                     ]),
                   },
+                  // Comparativo vai junto quando ligado, sob a mesma trava
+                  // (pendencia.exportar) do BotaoRelatorioAbnt.
+                  ...(comparativo
+                    ? [
+                        {
+                          titulo: `Comparativo com o mês anterior (${comparativo.rotuloAtual} × ${comparativo.rotuloAnterior})`,
+                          nota: avisoComparativo ?? undefined,
+                          head: [
+                            "Indicador",
+                            comparativo.rotuloAtual,
+                            comparativo.rotuloAnterior,
+                            "Diferença",
+                            "Variação",
+                          ],
+                          align: ["left", "right", "right", "right", "right"] as Array<"left" | "center" | "right">,
+                          body: comparativo.linhas.map((l) => [
+                            l.rotulo,
+                            formatarValorComparativo(l.atual, l.formato),
+                            l.anterior === null
+                              ? "sem base"
+                              : formatarValorComparativo(l.anterior, l.formato),
+                            l.diferenca === null
+                              ? "—"
+                              : `${l.diferenca > 0 ? "+" : l.diferenca < 0 ? "−" : ""}${formatarValorComparativo(Math.abs(l.diferenca), l.formato)}`,
+                            formatarVariacaoPct(l.variacaoPct),
+                          ]),
+                        },
+                        {
+                          titulo: `Entraram, saíram ou mudaram em ${comparativo.rotuloAtual}`,
+                          head: ["Lista", "Número", "Título", "Unidade", "Detalhe"],
+                          align: ["left", "left", "left", "left", "left"] as Array<"left" | "center" | "right">,
+                          body: [
+                            ...comparativo.listas.entraram.map((i) => ["Entraram", i] as const),
+                            ...comparativo.listas.sairam.map((i) => ["Saíram", i] as const),
+                            ...comparativo.listas.mudaram.map((i) => ["Mudaram", i] as const),
+                          ].map(([lista, i]) => [
+                            lista,
+                            i.numero,
+                            i.titulo,
+                            nomeUnidade(i.unidade_id),
+                            i.detalhe,
+                          ]),
+                        },
+                      ]
+                    : []),
                 ],
                 registros: rows.length,
               })
@@ -381,30 +526,111 @@ function PendenciasPage() {
           icon={<ClipboardList className="h-4 w-4" />}
           label="Total no filtro"
           value={kpis.total}
+          pressed={!search.status && !search.atrasadas && !search.vencendo && !search.abertas}
+          onClick={() =>
+            setSearch({ status: undefined, atrasadas: undefined, vencendo: undefined, abertas: undefined })
+          }
         />
         <KpiCard
           icon={<AlertCircle className="h-4 w-4" />}
           label="Em aberto (institucional)"
           value={kpis.abertas}
+          pressed={!!search.abertas}
+          onClick={() =>
+            setSearch({ abertas: true, status: undefined, atrasadas: undefined, vencendo: undefined })
+          }
           tone="warning"
         />
         <KpiCard
           icon={<CalendarClock className="h-4 w-4" />}
           label="Atrasadas"
           value={kpis.atrasadas}
+          pressed={!!search.atrasadas}
+          onClick={() =>
+            setSearch({ atrasadas: true, status: undefined, vencendo: undefined, abertas: undefined })
+          }
           tone="warning"
         />
         <KpiCard
           icon={<CheckCircle2 className="h-4 w-4" />}
           label="Exibidas nesta página"
           value={kpis.naPagina}
+          pressed={!search.status && !search.atrasadas && !search.vencendo && !search.abertas}
+          onClick={() =>
+            setSearch({ status: undefined, atrasadas: undefined, vencendo: undefined, abertas: undefined })
+          }
           tone="info"
         />
       </div>
 
-      {/* Filtros */}
-      <Card>
-        <CardContent className="p-4 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      {compararAtivo && (
+        <PainelComparativoMesAnterior
+          titulo="Pendências — comparativo com o mês anterior"
+          rotuloAtual={comparativo?.rotuloAtual ?? "Mês corrente"}
+          rotuloAnterior={comparativo?.rotuloAnterior ?? "Mês anterior"}
+          linhas={comparativo?.linhas ?? []}
+          listas={
+            comparativo
+              ? [
+                  {
+                    titulo: "Entraram",
+                    itens: comparativo.listas.entraram.map(rotuloItemComparativo),
+                    vazio: "Nenhuma pendência criada no mês corrente neste escopo.",
+                  },
+                  {
+                    titulo: "Saíram",
+                    itens: comparativo.listas.sairam.map(rotuloItemComparativo),
+                    vazio: "Nenhuma pendência resolvida ou cancelada no mês corrente neste escopo.",
+                  },
+                  {
+                    titulo: "Mudaram",
+                    itens: comparativo.listas.mudaram.map(rotuloItemComparativo),
+                    vazio: "Nenhuma mudança de status ou prioridade registrada no histórico no mês corrente.",
+                  },
+                ]
+              : undefined
+          }
+          aviso={avisoComparativo}
+          loading={comparativoQuery.isLoading}
+          error={comparativoQuery.isError}
+          onRetry={() => void comparativoQuery.refetch()}
+        />
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3">
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant={search.atrasadas ? "secondary" : "outline"} aria-pressed={!!search.atrasadas}
+            onClick={() => setSearch({ atrasadas: search.atrasadas ? undefined : true, vencendo: undefined, abertas: undefined, status: undefined })}>Atrasadas</Button>
+          <Button size="sm" variant={search.vencendo ? "secondary" : "outline"} aria-pressed={!!search.vencendo}
+            onClick={() => setSearch({ vencendo: search.vencendo ? undefined : true, atrasadas: undefined, abertas: undefined, status: undefined })}>Vencendo em 72h</Button>
+          <Button size="sm" variant={search.prioridade === "critica" ? "secondary" : "outline"} aria-pressed={search.prioridade === "critica"}
+            onClick={() => setSearch({ prioridade: search.prioridade === "critica" ? undefined : "critica" })}>Prioridade crítica</Button>
+          <Button size="sm" variant={!!user?.id && search.responsavel_id === user.id ? "secondary" : "outline"} disabled={!user?.id}
+            onClick={() => setSearch({ responsavel_id: search.responsavel_id === user?.id ? undefined : user?.id })}>Minhas pendências</Button>
+          <Button size="sm" variant={search.categoria === "frequencia" ? "secondary" : "outline"}
+            onClick={() => setSearch({ categoria: search.categoria === "frequencia" ? undefined : "frequencia" })}>Pendências de frequência</Button>
+        </div>
+        {perms.has("frequencia.aprovar") && <Button asChild size="sm" variant="outline"><Link to="/aprovacoes" search={{ status: "com_pendencias", unidade: search.unidade_id ?? "todas", tipo: "todos", q: "", de: "", ate: "", pagina: 1, visao: "tabela" }}>Folhas devolvidas / com pendências</Link></Button>}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">Os atalhos usam os filtros oficiais. A ordenação abaixo organiza apenas a página atual.</p>
+        <select aria-label="Ordenar pendências nesta página" className="h-11 rounded-md border bg-background px-2 text-sm md:h-9" value={ordem} onChange={event => setOrdem(event.target.value as PendenciaOrdem)}>
+          <option value="recentes">Página: mais recentes</option><option value="prioridade">Página: prioridade e prazo</option><option value="prazo">Página: menor prazo</option>
+        </select>
+      </div>
+
+      {/* Filtros — no celular recolhidos atrás do botão; desktop como antes */}
+      <Button
+        type="button"
+        variant="outline"
+        aria-expanded={filtrosAbertos}
+        onClick={() => setFiltrosAbertos((v) => !v)}
+        className="w-full justify-between md:hidden"
+      >
+        {filtrosAbertos ? "Ocultar filtros" : "Mostrar filtros"}
+      </Button>
+      <Card className={filtrosAbertos ? undefined : "hidden md:block"}>
+        <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="relative lg:col-span-2">
             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
@@ -420,7 +646,7 @@ function PendenciasPage() {
           </div>
           <FilterSelect
             value={search.status ?? "todos"}
-            onValueChange={(v) => setSearch({ status: v === "todos" ? undefined : v })}
+            onValueChange={(v) => setSearch({ status: v === "todos" ? undefined : v, abertas: undefined, atrasadas: undefined, vencendo: undefined })}
             placeholder="Status"
             options={[
               { v: "todos", l: "Todos os status" },
@@ -473,7 +699,7 @@ function PendenciasPage() {
             <Button
               variant={search.atrasadas ? "default" : "outline"}
               size="sm"
-              onClick={() => setSearch({ atrasadas: search.atrasadas ? undefined : true })}
+              onClick={() => setSearch({ atrasadas: search.atrasadas ? undefined : true, abertas: undefined, status: undefined, vencendo: undefined })}
             >
               <CalendarClock className="mr-1 h-4 w-4" />
               Somente atrasadas
@@ -485,7 +711,7 @@ function PendenciasPage() {
       {/* Lista */}
       <Card>
         <CardContent className="p-0">
-          {list.isLoading ? (
+          {list.isError ? <p role="alert" className="p-4 text-sm text-destructive">Não foi possível carregar as pendências. <Button size="sm" variant="outline" onClick={() => void list.refetch()}>Tentar novamente</Button></p> : list.isLoading ? (
             <div className="p-8 text-center text-muted-foreground text-sm">Carregando…</div>
           ) : rows.length === 0 ? (
             <div className="p-4">
@@ -505,12 +731,13 @@ function PendenciasPage() {
                     <TableHead>Prioridade</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Unidade</TableHead>
+                    <TableHead>Responsável</TableHead>
                     <TableHead>Prazo</TableHead>
                     <TableHead>Aberta em</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((p: any) => (
+                  {rowsApresentadas.map((p: any) => (
                     <TableRow
                       key={p.id}
                       className="cursor-pointer"
@@ -537,6 +764,7 @@ function PendenciasPage() {
                       <TableCell className="max-w-[220px] truncate">
                         {nomeUnidade(p.unidade_id)}
                       </TableCell>
+                      <TableCell className="max-w-[200px] truncate">{p.responsavel_id ? nomeUsuario(p.responsavel_id) : "Não atribuída"}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <span>{fmtDate(p.prazo)}</span>
@@ -908,32 +1136,26 @@ function KpiCard({
   label,
   value,
   tone,
+  onClick,
+  pressed,
 }: {
   icon: React.ReactNode;
   label: string;
   value: number;
   tone?: "warning" | "info" | "success";
+  onClick?: () => void;
+  pressed?: boolean;
 }) {
-  const toneCls =
-    tone === "warning"
-      ? "text-warning-soft-foreground"
-      : tone === "info"
-        ? "text-primary"
-        : tone === "success"
-          ? "text-success"
-          : "text-foreground";
   return (
-    <Card>
-      <CardContent className="p-4 flex items-center gap-3">
-        <div className={`h-9 w-9 rounded-md bg-muted flex items-center justify-center ${toneCls}`}>
-          {icon}
-        </div>
-        <div>
-          <div className="text-xs text-muted-foreground">{label}</div>
-          <div className="text-2xl font-semibold leading-tight">{value}</div>
-        </div>
-      </CardContent>
-    </Card>
+    <SharedKpiCard
+      label={label}
+      value={value}
+      icon={icon}
+      onClick={onClick}
+      pressed={pressed}
+      tone={tone === "warning" ? "warning" : tone === "success" ? "success" : "default"}
+      iconTone={tone === "warning" ? "warning" : tone === "success" ? "success" : "info"}
+    />
   );
 }
 
@@ -948,6 +1170,7 @@ function PendenciaDetail({
   onChange: () => void;
   onClose: () => void;
 }) {
+  const unidadesDetail = useUnidades();
   const getFn = useServerFn(getPendencia);
   const detail = useQuery({
     queryKey: ["pendencia", id],
@@ -1076,10 +1299,15 @@ function PendenciaDetail({
               (p.responsavel_id ? p.responsavel_id.slice(0, 8) : "—")
             }
           />
-          <Info label="Unidade" value={p.unidade_id ? p.unidade_id.slice(0, 8) : "—"} />
+          <Info label="Unidade" value={p.unidade_id ? unidadesDetail.data?.find(unidade => unidade.id === p.unidade_id)?.nome ?? "Unidade não disponível" : "—"} />
         </div>
       </div>
 
+      {p.frequencia_id && perms.has("frequencia.visualizar") && <div className="mt-4 space-y-2 rounded-lg border bg-muted/20 p-3">
+        <p className="text-sm font-medium">Frequência vinculada à pendência</p>
+        <p className="text-xs text-muted-foreground">Acesse a folha para conferir os apontamentos. Edição, correção e reenvio continuam seguindo status, prazo e permissões atuais; resolver esta pendência não equivale a aprovar a folha.</p>
+        <Button asChild size="sm" variant="outline"><Link to="/frequencias/$id" params={{ id: p.frequencia_id }}>Abrir frequência vinculada</Link></Button>
+      </div>}
       <Separator className="my-4" />
 
       <AnexosPendencia pendencia={p} />

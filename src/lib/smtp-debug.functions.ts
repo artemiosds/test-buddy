@@ -1,8 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
-import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { ensureMaster } from "./authz.server";
 
 export const getSmtpEnvStatus = createServerFn({ method: "GET" })
-  .handler(async () => {
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    // Antes pública: expunha host/usuário SMTP e a presença da senha.
+    await ensureMaster(context.supabase, context.userId);
     return {
       host: !!(process.env.SMTP_HOST || process.env.VITE_SMTP_HOST),
       port: !!(process.env.SMTP_PORT || process.env.VITE_SMTP_PORT),

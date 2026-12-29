@@ -11,6 +11,8 @@
  */
 import { supabase } from "@/integrations/supabase/client";
 import { categoriaDoCargo } from "@/lib/cargo-categorias";
+import { aplicarEscopoUnidades, resolverEscopoUnidades } from "@/lib/escopo-unidades";
+import { fetchAllPages } from "@/lib/fetch-all-pages";
 
 export type Semaforo = "verde" | "amarelo" | "vermelho";
 
@@ -186,27 +188,25 @@ function porte(qtd: number): string {
   return "Muito grandes (100+)";
 }
 
-export async function getGerencialAggregate(): Promise<GerencialAggregate> {
+export async function getGerencialAggregate(unidadeId?: string | null): Promise<GerencialAggregate> {
   const { data: userData, error: userError } = await supabase.rpc("get_my_user_context");
   if (userError) throw userError;
-  const userCtx = (userData as unknown) as { id: string; is_master: boolean; unidades: string[] };
-  const isMaster = !!userCtx?.is_master;
-  const allowedUnits = userCtx?.unidades || [];
+  const userCtx = (userData as unknown) as { id: string; is_master: boolean; perfil_codigo?: string | null; acesso_todas_unidades?: boolean | null; unidades: string[] };
+  const escopo = resolverEscopoUnidades(userCtx);
 
-  const [profRes, uRes, sRes, cRes, fRes, vRes, secRes, tuRes, auditNow, auditPrev] =
+  const [profsData, uRes, sRes, cRes, fRes, vRes, secRes, tuRes, auditNow, auditPrev] =
     await Promise.all([
-      (() => {
+      // Paginado: indicadores não cortam no teto do PostgREST.
+      fetchAllPages((from, to) => {
         let q = supabase
           .from("profissionais")
           .select(
             "id, sexo, data_nascimento, data_admissao, status, secretaria_id, unidade_id, setor_id, cargo_id, funcao_id, vinculo_id, cpf, matricula, telefone, email, carga_horaria_semanal",
           )
           .is("deleted_at", null);
-        if (!isMaster && allowedUnits.length > 0) {
-          q = q.in("unidade_id", allowedUnits);
-        }
-        return q;
-      })(),
+        q = aplicarEscopoUnidades(q, "unidade_id", escopo, unidadeId);
+        return q.order("id").range(from, to);
+      }),
       (() => {
         let q = supabase
           .from("unidades")
@@ -214,9 +214,8 @@ export async function getGerencialAggregate(): Promise<GerencialAggregate> {
             "id, nome, sigla, tipo_unidade, status, cnes, cnpj, telefone, email_institucional, responsavel_nome",
           )
           .is("deleted_at", null);
-        if (!isMaster && allowedUnits.length > 0) {
-          q = q.in("id", allowedUnits);
-        }
+        q = aplicarEscopoUnidades(q, "id", escopo);
+        if (unidadeId) q = q.eq("id", unidadeId);
         return q;
       })(),
       (() => {
@@ -224,9 +223,8 @@ export async function getGerencialAggregate(): Promise<GerencialAggregate> {
           .from("setores")
           .select("id, nome, unidade_id, status, responsavel_nome")
           .is("deleted_at", null);
-        if (!isMaster && allowedUnits.length > 0) {
-          q = q.in("unidade_id", allowedUnits);
-        }
+        q = aplicarEscopoUnidades(q, "unidade_id", escopo);
+        if (unidadeId) q = q.eq("unidade_id", unidadeId);
         return q;
       })(),
       supabase.from("cargos").select("id, nome").is("deleted_at", null),
@@ -237,7 +235,7 @@ export async function getGerencialAggregate(): Promise<GerencialAggregate> {
       (() => {
         let q = supabase
           .from("audit_log")
-          .select("id, ocorrido_em, operacao, tabela, usuario_email")
+          .select("id, ocorrido_em, operacao, tabela, usuario_email", { count: "exact" })
           .gte("ocorrido_em", new Date(Date.now() - 30 * 86400_000).toISOString())
           .order("ocorrido_em", { ascending: false })
           .limit(5000);
@@ -250,11 +248,10 @@ export async function getGerencialAggregate(): Promise<GerencialAggregate> {
         .lt("ocorrido_em", new Date(Date.now() - 30 * 86400_000).toISOString()),
     ]);
 
-  if (profRes.error) throw profRes.error;
   if (uRes.error) throw uRes.error;
   if (sRes.error) throw sRes.error;
 
-  const profs = (profRes.data ?? []) as Array<{
+  const profs = profsData as Array<{
     id: string;
     sexo: string | null;
     data_nascimento: string | null;
@@ -499,7 +496,7 @@ export async function getGerencialAggregate(): Promise<GerencialAggregate> {
 
   // Comparativos (períodos e distribuições relativas)
   const auditPrevCount = auditPrev.count ?? 0;
-  const auditNowCount = (auditNow.data ?? []).length;
+  const auditNowCount = auditNow.count ?? (auditNow.data ?? []).length;
   const comparativos: Comparativo[] = [
     {
       chave: "audit-30d",

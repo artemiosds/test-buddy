@@ -138,14 +138,16 @@ function classificarVinculo(natureza?: string | null, nome?: string | null): Vin
   return "prestador";
 }
 
-async function buscarProfissionais(): Promise<ProfLinha[]> {
+async function buscarProfissionais(unidadeId?: string | null): Promise<ProfLinha[]> {
   const linhas: ProfLinha[] = [];
   const passo = 1000;
   for (let inicio = 0; ; inicio += passo) {
-    const { data, error } = await supabase
+    let query = supabase
       .from("profissionais")
       .select("id, status, situacao_funcional, cargo_id, funcao_id, vinculo_id, unidade_id, setor_id")
-      .is("deleted_at", null)
+      .is("deleted_at", null);
+    if (unidadeId) query = query.eq("unidade_id", unidadeId);
+    const { data, error } = await query
       .order("id")
       .range(inicio, inicio + passo - 1);
     if (error) throw error;
@@ -159,14 +161,23 @@ async function buscarProfissionais(): Promise<ProfLinha[]> {
 export async function getGeralCargos(
   modo: ModoGeralCargos,
   agrupamento: AgrupamentoCargos = "categoria",
+  unidadeId?: string | null,
 ): Promise<GeralCargosDados> {
   const [profs, cargosRes, vinculosRes, unidadesRes, setoresRes, funcoesRes, mcpRes] =
     await Promise.all([
-      buscarProfissionais(),
+      buscarProfissionais(unidadeId),
       supabase.from("cargos").select("id, nome"),
       supabase.from("vinculos").select("id, nome, natureza"),
-      supabase.from("unidades").select("id, nome, sigla").is("deleted_at", null),
-      supabase.from("setores").select("id, nome, unidade_id").is("deleted_at", null),
+      (() => {
+        let query = supabase.from("unidades").select("id, nome, sigla").is("deleted_at", null);
+        if (unidadeId) query = query.eq("id", unidadeId);
+        return query;
+      })(),
+      (() => {
+        let query = supabase.from("setores").select("id, nome, unidade_id").is("deleted_at", null);
+        if (unidadeId) query = query.eq("unidade_id", unidadeId);
+        return query;
+      })(),
       supabase.from("funcoes").select("id, nome"),
       supabase
         .from("municipio_config")

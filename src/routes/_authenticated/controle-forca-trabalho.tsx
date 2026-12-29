@@ -1,5 +1,4 @@
 import { AtalhosGestaoSaude } from "@/components/gestao/atalhos-gestao-saude";
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { derivarSituacao, grupoSituacao } from "@/lib/situacao-funcional";
 import { ehAfastado, ehAtivo, ehDisponivel } from "@/lib/kpis-forca-trabalho";
 import { createFileRoute, useNavigate, retainSearchParams } from "@tanstack/react-router";
@@ -45,7 +44,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-export const Route = createFileRoute("/_authenticated/controle-forca-trabalho")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/controle-forca-trabalho")({ 
   validateSearch: workforceFiltersValidator,
   search: { middlewares: [retainSearchParams([...WORKFORCE_FILTER_KEYS])] },
   component: () => (
@@ -281,7 +280,7 @@ function ControleForcaTrabalhoPage() {
     <div className="space-y-6 p-4 md:p-6">
       <AtalhosGestaoSaude />
       <PageHeader
-        title="Centro de Controle da Força de Trabalho"
+        title="Equipe por unidade e setor"
         description="Visão operacional por Unidade — período selecionável."
         actions={
           <>
@@ -292,7 +291,7 @@ function ControleForcaTrabalhoPage() {
               relatorio={() =>
                 relatorioPainelAbnt({
                   arquivo: "controle-forca-trabalho",
-                  titulo: "Centro de Controle da Força de Trabalho",
+                  titulo: "Equipe por unidade e setor",
                   subtitulo: "Visão operacional por unidade",
                   orientacao: "landscape",
                   filtros: [
@@ -424,6 +423,7 @@ function ControleForcaTrabalhoPage() {
           label="Profissionais"
           value={totalProf.toLocaleString("pt-BR")}
           icon={<Users className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: {} as never })}
           loading={loading && cards.length === 0}
         />
         <KpiCard
@@ -431,6 +431,7 @@ function ControleForcaTrabalhoPage() {
           value={totalAtivos.toLocaleString("pt-BR")}
           hint="Em exercício + férias + licença prêmio"
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "ativos" } as never })}
           loading={loading && cards.length === 0}
         />
         <KpiCard
@@ -438,6 +439,7 @@ function ControleForcaTrabalhoPage() {
           value={totalDisponiveis.toLocaleString("pt-BR")}
           hint="Em exercício pleno hoje"
           icon={<UserCheck className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "disponivel" } as never })}
           loading={loading && cards.length === 0}
         />
 
@@ -445,24 +447,28 @@ function ControleForcaTrabalhoPage() {
           label="Afastados"
           value={totalAfast.toLocaleString("pt-BR")}
           icon={<UserMinus className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "afastados" } as never })}
           loading={loading && cards.length === 0}
         />
         <KpiCard
           label="Férias"
           value={totalFerias.toLocaleString("pt-BR")}
           icon={<Umbrella className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "ferias" } as never })}
           loading={loading && cards.length === 0}
         />
         <KpiCard
           label="Licenças"
           value={totalLic.toLocaleString("pt-BR")}
           icon={<FileText className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/profissionais", search: { situacao: "afastados" } as never })}
           loading={loading && cards.length === 0}
         />
         <KpiCard
           label="Unidades"
           value={(a.totalUnidades.data ?? cards.length).toLocaleString("pt-BR")}
           icon={<Building2 className="h-4 w-4" />}
+          onClick={() => navigate({ to: "/unidades" })}
           loading={a.totalUnidades.isLoading}
         />
         <KpiCard

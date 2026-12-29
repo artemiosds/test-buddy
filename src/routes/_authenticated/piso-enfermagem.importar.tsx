@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -26,6 +25,7 @@ function fmtPreviewCell(v: unknown, destino?: PisoDestino | (string & {}) | null
 }
 
 import { PageHeader } from "@/components/shared/PageHeader";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { PermissionGate } from "@/components/permission-gate";
 import { Button } from "@/components/ui/button";
 import { OfflineButton } from "@/components/shared/OfflineButton";
@@ -82,7 +82,7 @@ import {
 import { bestFuzzy } from "@/lib/piso-fuzzy";
 import { useQuery } from "@tanstack/react-query";
 
-export const Route = createFileRoute("/_authenticated/piso-enfermagem/importar")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/piso-enfermagem/importar")({ 
   component: () => (
     <PermissionGate
       permission="piso.importar"
@@ -833,20 +833,7 @@ function StatCard({
   value: number;
   tone?: "success" | "warning" | "danger";
 }) {
-  const color =
-    tone === "success"
-      ? "text-emerald-600"
-      : tone === "warning"
-        ? "text-amber-600"
-        : tone === "danger"
-          ? "text-red-600"
-          : "text-foreground";
-  return (
-    <div className="rounded-md border p-3">
-      <div className="text-xs uppercase text-muted-foreground">{label}</div>
-      <div className={"text-2xl font-semibold " + color}>{value}</div>
-    </div>
-  );
+  return <KpiCard label={label} value={value} tone={tone ?? "default"} />;
 }
 
 function ProgressSteps({ passo }: { passo: Passo }) {

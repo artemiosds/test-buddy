@@ -1,10 +1,9 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
+import { useCurrentUser } from "@/hooks/use-permissions";
 import {
   setPerfilPermissao,
   setPerfilPermissoesEmMassa,
@@ -38,7 +37,7 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 
-export const Route = createFileRoute("/_authenticated/configuracao/perfis/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/configuracao/perfis/$id")({ 
   component: PerfilMatriz,
 });
 
@@ -93,8 +92,9 @@ function PerfilMatriz() {
   const { id } = Route.useParams();
   const qc = useQueryClient();
   const { data: userCtx } = useCurrentUser();
-  const { has } = usePermissions();
-  const isMaster = userCtx?.is_master === true || has("usuario.gerenciar");
+  // Matriz é somente MASTER no servidor (profiles-admin.functions):
+  // `usuario.gerenciar` não habilita edição aqui.
+  const isMaster = userCtx?.is_master === true;
 
   const [busca, setBusca] = useState("");
   const [moduloFiltro, setModuloFiltro] = useState<string>("__all");

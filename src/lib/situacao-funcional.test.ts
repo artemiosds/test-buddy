@@ -8,6 +8,9 @@ import {
   overrideSituacaoFolha,
   situacaoExigePeriodo,
   VALORES_DO_GRUPO,
+  DISPONIVEL_STATUS,
+  expressaoFiltroSituacao,
+  valoresDoFiltroSituacao,
 } from "./situacao-funcional";
 
 const base = {
@@ -23,10 +26,36 @@ const base = {
 };
 
 describe("situacao-funcional", () => {
-  it("deriva situação a partir de campos existentes", () => {
+  it("deriva situação a partir de campos existentes e normaliza caixa, espaço e acentos", () => {
     expect(derivarSituacao({ id: "1", situacao_funcional: "ferias" })).toBe("ferias");
     expect(derivarSituacao({ id: "1", status: "licenca" })).toBe("licenca");
+    expect(derivarSituacao({ id: "1", situacao_funcional: " FÉRIAS " })).toBe("ferias");
+    expect(derivarSituacao({ id: "1", situacao_funcional: "  Afastado por Laudo  " })).toBe("afastado_laudo");
+    expect(derivarSituacao({ id: "1", situacao_funcional: "Falta informada ao RH" })).toBe("falta_pad");
+    expect(derivarSituacao({ id: "1", situacao_funcional: " ", status: "desligado" })).toBe("desligado");
     expect(derivarSituacao({ id: "1" })).toBe("ativo");
+  });
+
+  it("filtra Ativos pelo vínculo vigente e usa status apenas quando situação é nula", () => {
+    expect(valoresDoFiltroSituacao("ativo")).toEqual(["ativo", "ferias", "licenca_premio"]);
+    const expr = expressaoFiltroSituacao(["ativo"]) ?? "";
+    expect(expr).toContain("situacao_funcional.in.(ativo,ferias,licenca_premio)");
+    expect(expr).toContain("and(situacao_funcional.is.null,status.in.(ativo,ferias,licenca_premio))");
+    expect(expr).not.toContain("situacao_funcional.eq.");
+  });
+
+  it("filtra Disponível para escala com situação exata, sem expandir o grupo Ativo", () => {
+    const expr = expressaoFiltroSituacao(DISPONIVEL_STATUS, false) ?? "";
+    expect(expr).toBe(
+      "situacao_funcional.in.(ativo),and(situacao_funcional.is.null,status.in.(ativo))",
+    );
+    expect(expr).not.toContain("ferias");
+    expect(expr).not.toContain("licenca_premio");
+    expect(expr).not.toContain("situacao_funcional.eq.");
+  });
+
+  it("retorna null quando não há situações para filtrar", () => {
+    expect(expressaoFiltroSituacao([])).toBeNull();
   });
 
   it("reconhece disposição sem vigência e consolida como afastado", () => {

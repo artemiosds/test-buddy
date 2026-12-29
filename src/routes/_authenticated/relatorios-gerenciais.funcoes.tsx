@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -7,12 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "sonner";
 import { downloadCsv } from "@/lib/csv-export";
 import { listFuncoesGerencial, type FuncaoPreset } from "@/lib/relatorios-gerenciais";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/funcoes")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/funcoes")({ 
   component: FuncoesGerencial,
 });
 
@@ -23,10 +26,12 @@ const PRESETS: { value: FuncaoPreset; label: string }[] = [
 ];
 
 function FuncoesGerencial() {
+  const contexto = useRelatoriosGerenciaisContexto();
   const [preset, setPreset] = useState<FuncaoPreset>("todas");
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: ["rel-ger", "funcoes", preset],
-    queryFn: () => listFuncoesGerencial(preset),
+  const [exportandoXlsx, setExportandoXlsx] = useState(false);
+  const { data: rows = [], isLoading, isError, refetch } = useQuery({
+    queryKey: ["rel-ger", "funcoes", preset, contexto.unidadeId],
+    queryFn: () => listFuncoesGerencial(preset, contexto.unidadeId),
     staleTime: 60_000,
   });
 
@@ -47,7 +52,7 @@ function FuncoesGerencial() {
   );
 
   function exportCsv() {
-    downloadCsv(`funcoes-${preset}.csv`, ordenadas, [
+    downloadCsv(`funcoes-${preset}-${contexto.arquivoContexto}`, ordenadas, [
       { header: "Função", value: (r) => r.nome },
       { header: "Código", value: (r) => r.codigo ?? "" },
       { header: "Gratificação (%)", value: (r) => r.gratificacao_percentual ?? "" },
@@ -56,13 +61,35 @@ function FuncoesGerencial() {
     ]);
   }
 
+  async function exportXlsx() {
+    setExportandoXlsx(true);
+    try {
+      const { downloadXlsx } = await import("@/lib/xlsx-export");
+      downloadXlsx(`funcoes-${preset}-${contexto.arquivoContexto}`, ordenadas, [
+      { header: "Função", value: (r) => r.nome },
+      { header: "Código", value: (r) => r.codigo ?? "" },
+      { header: "Gratificação (%)", value: (r) => r.gratificacao_percentual ?? "" },
+      { header: "Status", value: (r) => r.status },
+      { header: "Profissionais", value: (r) => r.qtd_profissionais },
+      ], { sheetName: "Funções", titulo: `Funções · ${contexto.unidadeLabel} · ${contexto.competenciaFiltroLabel}` });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o XLSX.");
+    } finally {
+      setExportandoXlsx(false);
+    }
+  }
+
   function relatorioAbnt() {
     const comGratificacao = ordenadas.filter((r) => (r.gratificacao_percentual ?? 0) > 0);
     return {
-      arquivo: `relatorio-funcoes-${preset}`,
+      arquivo: `relatorio-funcoes-${preset}-${contexto.arquivoContexto}`,
       titulo: "Relatório Gerencial de Funções Gratificadas",
-      subtitulo: `Visão: ${PRESETS.find((p) => p.value === preset)?.label ?? "Todas"}`,
-      filtros: [{ label: "Visão", valor: PRESETS.find((p) => p.value === preset)?.label ?? "—" }],
+      subtitulo: `Visão: ${PRESETS.find((p) => p.value === preset)?.label ?? "Todas"} · ${contexto.unidadeLabel}`,
+      filtros: [
+        { label: "Visão", valor: PRESETS.find((p) => p.value === preset)?.label ?? "—" },
+        { label: "Unidade", valor: contexto.unidadeLabel },
+        { label: "Competência de frequência (referência)", valor: contexto.competenciaLabel },
+      ],
       kpis: [
         { label: "Funções listadas", valor: totais.total },
         { label: "Funções ocupadas", valor: totais.ocupadas },
@@ -112,6 +139,7 @@ function FuncoesGerencial() {
   return (
     <div className="space-y-4">
       <IntelligencePanel foco="funcoes" titulo="Funções" />
+      <QueryFeedback error={isError} onRetry={() => refetch()} label="funções" />
       <Tabs value={preset} onValueChange={(v) => setPreset(v as FuncaoPreset)}>
         <TabsList className="flex h-auto flex-wrap gap-1">
           {PRESETS.map((p) => (
@@ -125,6 +153,9 @@ function FuncoesGerencial() {
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
           <Download className="mr-1 h-4 w-4" /> CSV
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => void exportXlsx()} disabled={!rows.length || exportandoXlsx}>
+          <Download className="mr-1 h-4 w-4" /> {exportandoXlsx ? "Gerando XLSX…" : "XLSX"}
         </Button>
         <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!rows.length} />
       </div>
@@ -148,14 +179,16 @@ function FuncoesGerencial() {
             </tr>
           </thead>
           <tbody>
-            {isLoading && (
-              <tr>
-                <td colSpan={5} className="p-4 text-center text-muted-foreground">
-                  Carregando…
-                </td>
-              </tr>
-            )}
-            {!isLoading && rows.length === 0 && (
+            {isLoading && Array.from({ length: 5 }, (_, row) => (
+                  <tr key={`loading-${row}`} className="border-t">
+                    {Array.from({ length: 5 }, (_, column) => (
+                      <td key={column} className="p-2">
+                        <Skeleton className="h-4 w-full max-w-[180px]" />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+            {!isLoading && !isError && rows.length === 0 && (
               <tr>
                 <td colSpan={5}>
                   <EmptyState title="Nenhuma função encontrada" description="Ajuste os filtros." />

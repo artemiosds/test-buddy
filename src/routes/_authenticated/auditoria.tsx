@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -28,6 +27,13 @@ import { nivelPrivacidade } from "@/lib/lgpd";
 import { gerarPdfAuditoriaFolha } from "@/lib/pdf-auditoria-folha";
 import { detectarAchados, type LinhaTrilha } from "@/lib/auditoria-achados";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  areaSimplesAuditoria,
+  campoSensivelAuditoria,
+  campoSimplesAuditoria,
+  fraseSimplesAuditoria,
+  rotuloOperacaoSimples,
+} from "@/lib/auditoria-linguagem-simples";
 
 /** Exibição padronizada do nome da tabela (sem prefixo de schema). */
 function nomeTabela(t: string): string {
@@ -43,7 +49,7 @@ function autorLabel(r: { usuario_email: string | null; usuario_id: string | null
 }
 
 
-export const Route = createFileRoute("/_authenticated/auditoria")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/auditoria")({ 
   component: AuditoriaPage,
 });
 
@@ -74,12 +80,12 @@ const OP_VARIANT: Record<Operacao, "default" | "secondary" | "destructive" | "ou
 };
 
 const OP_LABEL: Record<Operacao, string> = {
-  insert: "Inserção",
-  update: "Atualização",
-  delete: "Exclusão",
-  login: "Login",
-  logout: "Logout",
-  custom: "Ação",
+  insert: rotuloOperacaoSimples("insert"),
+  update: rotuloOperacaoSimples("update"),
+  delete: rotuloOperacaoSimples("delete"),
+  login: rotuloOperacaoSimples("login"),
+  logout: rotuloOperacaoSimples("logout"),
+  custom: rotuloOperacaoSimples("custom"),
 };
 
 function AuditoriaPage() {
@@ -97,6 +103,7 @@ function AuditoriaPage() {
   const { has } = usePermissions();
   const { data: me } = useCurrentUser();
   const nivel = nivelPrivacidade({ isMaster: me?.is_master ?? false, has });
+  const canAuditar = !!me?.is_master || has("auditoria.visualizar");
   const usuarioRastreio = {
     nome: me?.nome_completo ?? me?.email ?? "usuário",
     identificador: me?.email ?? "—",
@@ -114,6 +121,7 @@ function AuditoriaPage() {
   }, [dias]);
 
   const { data: tabelas } = useQuery({
+    enabled: canAuditar,
     queryKey: ["auditoria", "tabelas"],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -129,6 +137,7 @@ function AuditoriaPage() {
   });
 
   const { data, isLoading, refetch, isFetching } = useQuery({
+    enabled: canAuditar,
     queryKey: ["auditoria", { operacao, tabela, busca, desde, page, pageSize }],
     placeholderData: keepPreviousData,
     queryFn: async () => {
@@ -156,6 +165,7 @@ function AuditoriaPage() {
 
   // Achados automáticos sobre a janela filtrada (até 5000 registros)
   const { data: achados = [] } = useQuery({
+    enabled: canAuditar,
     queryKey: ["auditoria", "achados", { desde, tabela, operacao }],
     queryFn: async () => {
       let q = supabase
@@ -229,16 +239,27 @@ function AuditoriaPage() {
   };
 
   return (
-    <PermissionGate permission="auditoria.visualizar">
+    <PermissionGate
+      permission="auditoria.visualizar"
+      fallback={
+        <div className="p-6">
+          <h1 className="text-xl font-semibold mb-2">Acesso negado</h1>
+          <p className="text-muted-foreground">
+            Você não tem permissão para visualizar a auditoria.
+          </p>
+        </div>
+      }
+    >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
             <h1 className="text-2xl font-semibold flex items-center gap-2">
               <ShieldCheck className="h-6 w-6 text-primary" />
-              Auditoria
+              Histórico de alterações (auditoria)
             </h1>
             <p className="text-sm text-muted-foreground">
-              Trilha completa de operações no sistema.
+              Quem fez o quê, quando e onde — em linguagem simples. O detalhe
+              técnico de cada registro fica recolhido no botão de ver.
             </p>
           </div>
           <div className="flex gap-2">
@@ -281,33 +302,33 @@ function AuditoriaPage() {
           <TabsContent value="trilha" className="space-y-4">
         <div className="grid gap-3 md:grid-cols-4">
           <Input
-            placeholder="Buscar por e-mail, tabela ou registro..."
+            placeholder="Buscar por e-mail de quem fez ou área do sistema..."
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
           />
           <Select value={operacao} onValueChange={(v) => setOperacao(v as Operacao | "todas")}>
             <SelectTrigger>
-              <SelectValue placeholder="Operação" />
+              <SelectValue placeholder="Tipo de ação" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="todas">Todas operações</SelectItem>
-              <SelectItem value="insert">Inserção</SelectItem>
-              <SelectItem value="update">Atualização</SelectItem>
-              <SelectItem value="delete">Exclusão</SelectItem>
-              <SelectItem value="login">Login</SelectItem>
-              <SelectItem value="logout">Logout</SelectItem>
-              <SelectItem value="custom">Ação (cliente)</SelectItem>
+              <SelectItem value="todas">Todas as ações</SelectItem>
+              <SelectItem value="insert">Cadastrou</SelectItem>
+              <SelectItem value="update">Alterou</SelectItem>
+              <SelectItem value="delete">Excluiu</SelectItem>
+              <SelectItem value="login">Entrou no sistema</SelectItem>
+              <SelectItem value="logout">Saiu do sistema</SelectItem>
+              <SelectItem value="custom">Ação na tela</SelectItem>
             </SelectContent>
           </Select>
           <Select value={tabela} onValueChange={setTabela}>
             <SelectTrigger>
-              <SelectValue placeholder="Tabela" />
+              <SelectValue placeholder="Área do sistema" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="todas">Todas tabelas</SelectItem>
+              <SelectItem value="todas">Todas as áreas</SelectItem>
               {(tabelas ?? []).map((t) => (
                 <SelectItem key={t} value={t}>
-                  {t}
+                  {areaSimplesAuditoria(t)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -352,25 +373,23 @@ function AuditoriaPage() {
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left">
                 <tr>
-                  <th className="p-3">Data/Hora</th>
-                  <th className="p-3">Operação</th>
-                  <th className="p-3">Tabela</th>
-                  <th className="p-3">Registro</th>
-                  <th className="p-3">Usuário</th>
-                  <th className="p-3">IP</th>
-                  <th className="p-3 w-10"></th>
+                  <th className="p-3">Quando</th>
+                  <th className="p-3">O que aconteceu</th>
+                  <th className="p-3">Tipo</th>
+                  <th className="p-3">Quem fez</th>
+                  <th className="p-3 w-10"><span className="sr-only">Detalhe</span></th>
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                    <td colSpan={5} className="p-8 text-center text-muted-foreground">
                       Carregando...
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                    <td colSpan={5} className="p-8 text-center text-muted-foreground">
                       Nenhum registro encontrado.
                     </td>
                   </tr>
@@ -380,22 +399,16 @@ function AuditoriaPage() {
                       <td className="p-3 whitespace-nowrap">
                         {new Date(r.ocorrido_em).toLocaleString("pt-BR")}
                       </td>
+                      <td className="p-3 min-w-64">{fraseSimplesAuditoria(r)}</td>
                       <td className="p-3">
                         <Badge variant={OP_VARIANT[r.operacao]}>{OP_LABEL[r.operacao]}</Badge>
                       </td>
-                      <td className="p-3 font-mono text-xs">{nomeTabela(r.tabela)}</td>
-                      <td className="p-3 font-mono text-xs truncate max-w-[200px]">
-                        {r.registro_id ?? "—"}
-                      </td>
                       <td className="p-3">{autorLabel(r)}</td>
-                      <td className="p-3 font-mono text-xs">
-                        {r.ip ?? <span className="text-muted-foreground">não capturado</span>}
-                      </td>
                       <td className="p-3">
                         <Button
                           size="icon"
                           variant="ghost"
-                          aria-label="Ver detalhe do registro"
+                          aria-label="Ver detalhe técnico do registro"
                           onClick={() => setDetalhe(r)}
                         >
                           <Eye className="h-4 w-4" />
@@ -462,10 +475,18 @@ function AuditoriaPage() {
         <Dialog open={!!detalhe} onOpenChange={(o) => !o && setDetalhe(null)}>
           <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Detalhes da operação</DialogTitle>
+              <DialogTitle>O que aconteceu</DialogTitle>
             </DialogHeader>
             {detalhe && (
               <div className="space-y-4 text-sm">
+                <p className="rounded-lg border bg-muted/40 p-3">
+                  {fraseSimplesAuditoria(detalhe)}
+                </p>
+                <details className="rounded-lg border p-3">
+                  <summary className="cursor-pointer font-medium">
+                    Detalhe técnico (para conferência)
+                  </summary>
+                  <div className="mt-3 space-y-4">
                 <div className="grid grid-cols-2 gap-3">
                   <Info
                     label="Data/Hora"
@@ -498,6 +519,8 @@ function AuditoriaPage() {
                   <JsonBlock title="Valor novo (completo)" data={detalhe.valor_novo} />
                 )}
                 {detalhe.contexto != null && <JsonBlock title="Contexto" data={detalhe.contexto} />}
+                  </div>
+                </details>
               </div>
             )}
           </DialogContent>
@@ -559,7 +582,7 @@ function DiffBlock({ anterior, novo }: { anterior: unknown; novo: unknown }) {
         <table className="w-full text-xs">
           <thead className="bg-muted/50 text-left">
             <tr>
-              <th className="p-2">Campo</th>
+              <th className="p-2">O que mudou</th>
               <th className="p-2">Antes</th>
               <th className="p-2">Depois</th>
             </tr>
@@ -567,9 +590,16 @@ function DiffBlock({ anterior, novo }: { anterior: unknown; novo: unknown }) {
           <tbody>
             {alterados.map((k) => (
               <tr key={k} className="border-t">
-                <td className="p-2 font-mono">{k}</td>
-                <td className="p-2 text-destructive break-all">{fmt(a[k])}</td>
-                <td className="p-2 text-emerald-600 break-all">{fmt(b[k])}</td>
+                <td className="p-2">
+                  {campoSimplesAuditoria(k)}{" "}
+                  <span className="font-mono text-[11px] text-muted-foreground">({k})</span>
+                </td>
+                <td className="p-2 text-destructive break-all">
+                  {campoSensivelAuditoria(k) ? "valor oculto" : fmt(a[k])}
+                </td>
+                <td className="p-2 text-emerald-600 break-all">
+                  {campoSensivelAuditoria(k) ? "valor oculto" : fmt(b[k])}
+                </td>
               </tr>
             ))}
           </tbody>

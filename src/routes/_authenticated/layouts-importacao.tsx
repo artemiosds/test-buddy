@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -80,7 +79,7 @@ import type { LayoutCampo } from "@/lib/layout-engine";
 import { IMPORT_TEMPLATES } from "@/lib/import-templates";
 
 
-export const Route = createFileRoute("/_authenticated/layouts-importacao")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/layouts-importacao")({ 
   head: () => ({
     meta: [
       { title: "Layouts de Importação | Motor de Layouts" },

@@ -22,6 +22,8 @@ export type FreqRow = {
   consolidado?: boolean;
   grupo_ids?: string[];
   total_setores?: number;
+  /** Data do último reenvio após devolução, carregada do histórico atual/legado. */
+  reenvioEm?: string | null;
 };
 
 export type AcaoTipo = "em_analise" | "aprovar" | "rejeitar" | "retornar";

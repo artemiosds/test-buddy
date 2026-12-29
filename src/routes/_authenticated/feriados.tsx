@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,10 +16,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, CalendarDays } from "lucide-react";
+import { Plus, Pencil, Trash2, CalendarDays, RefreshCw } from "lucide-react";
 import { useCurrentUser } from "@/hooks/use-permissions";
 
-export const Route = createFileRoute("/_authenticated/feriados")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/feriados")({ 
   component: FeriadosPage,
 });
 
@@ -68,8 +67,16 @@ function FeriadosPage() {
     eh_recorrente: false,
   });
 
-  const { data: feriados = [], isLoading } = useQuery({
+  const {
+    data: feriados = [],
+    isLoading,
+    isError,
+    error: feriadosError,
+    refetch,
+  } = useQuery({
     queryKey: ["feriados", year],
+    // Consulta só depois da trava de Master (não vaza nem pisca vazio).
+    enabled: isMaster,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("calendario_institucional")
@@ -109,6 +116,30 @@ function FeriadosPage() {
       toast.success(editing ? "Feriado atualizado" : "Feriado cadastrado");
       setOpen(false);
       setEditing(null);
+      qc.invalidateQueries({ queryKey: ["feriados"] });
+      qc.invalidateQueries({ queryKey: ["feriados-mes"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  // P0 28/12/2026: materializa os recorrentes do ano exibido (idempotente,
+  // sem duplicar e sem apagar existentes). O cron mensal do banco faz o
+  // mesmo para o ano corrente e o seguinte; este botão é a via imediata.
+  const materializarMut = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await supabase.rpc(
+        "materializar_feriados_recorrentes" as never,
+        { p_ano: year } as never,
+      );
+      if (error) throw error;
+      return Number(data ?? 0);
+    },
+    onSuccess: (inseridos) => {
+      toast.success(
+        inseridos > 0
+          ? `${inseridos} feriado(s) recorrente(s) gerado(s) para ${year}.`
+          : `Nenhum feriado novo: os recorrentes de ${year} já existiam.`,
+      );
       qc.invalidateQueries({ queryKey: ["feriados"] });
       qc.invalidateQueries({ queryKey: ["feriados-mes"] });
     },
@@ -178,6 +209,8 @@ function FeriadosPage() {
             <h1 className="text-xl font-semibold">Calendário de Feriados</h1>
             <p className="text-sm text-muted-foreground">
               Feriados usados no cálculo de dias úteis por competência.
+              Recorrentes são gerados para o ano seguinte automaticamente
+              (verificação mensal) ou pelo botão ao lado.
             </p>
           </div>
         </div>
@@ -189,6 +222,15 @@ function FeriadosPage() {
             value={year}
             onChange={(e) => setYear(Number(e.target.value) || new Date().getFullYear())}
           />
+          <Button
+            variant="outline"
+            onClick={() => materializarMut.mutate()}
+            disabled={materializarMut.isPending}
+            title="Copia os feriados recorrentes de anos anteriores para o ano exibido, sem duplicar"
+          >
+            <RefreshCw className="mr-1 h-4 w-4" />
+            Gerar recorrentes de {year}
+          </Button>
           <Button onClick={abrirNovo}>
             <Plus className="mr-1 h-4 w-4" />
             Novo feriado
@@ -268,6 +310,16 @@ function FeriadosPage() {
       <div className="rounded-lg border bg-card">
         {isLoading ? (
           <div className="p-6 text-sm text-muted-foreground">Carregando...</div>
+        ) : isError ? (
+          <div className="p-6 text-sm">
+            <p className="text-destructive">
+              Erro ao carregar os feriados
+              {feriadosError instanceof Error ? `: ${feriadosError.message}` : "."}
+            </p>
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => refetch()}>
+              Tentar novamente
+            </Button>
+          </div>
         ) : feriados.length === 0 ? (
           <div className="p-6 text-sm text-muted-foreground">
             Nenhum feriado cadastrado em {year}.

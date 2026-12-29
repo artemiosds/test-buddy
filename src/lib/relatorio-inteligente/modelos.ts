@@ -3,6 +3,7 @@
  * Persistência 100% local (localStorage). Nenhum banco/API/permissão alterados.
  */
 import type { BlockConfig } from "./tipos";
+import { sanitizarBlocks } from "./catalog";
 
 const KEY_MODELOS = "rel-int:modelos:v1";
 const KEY_HISTORICO = "rel-int:historico:v1";
@@ -126,18 +127,36 @@ export function toggleFavorito(id: string) {
 export function exportarModeloJson(m: ModeloSalvo): string {
   return JSON.stringify(m, null, 2);
 }
-export function importarModeloJson(raw: string): ModeloSalvo {
+/**
+ * Importa um modelo JSON revalidando os blocos contra a permissão de quem
+ * importa: sem permissão salarial, bloco salarial e campos salariais/CPF
+ * são removidos (e relatados em `removidos`) antes de salvar. Modelo que
+ * só tinha bloco/campos removidos é recusado, para não salvar um modelo
+ * vazio que pareceria quebrado.
+ */
+export function importarModeloJson(
+  raw: string,
+  podeSalarial: boolean,
+): { modelo: ModeloSalvo; removidos: string[] } {
   const parsed = JSON.parse(raw) as ModeloSalvo;
   if (!parsed || !Array.isArray(parsed.blocks)) throw new Error("Arquivo inválido");
-  return salvarModelo({
+  const { blocks, removidos } = sanitizarBlocks(parsed.blocks, podeSalarial);
+  if (!blocks.length || blocks.every((b) => b.fields.length === 0)) {
+    throw new Error(
+      "Modelo recusado: ele só contém bloco/campos salariais ou de CPF, " +
+        "que exigem permissão de dados salariais.",
+    );
+  }
+  const modelo = salvarModelo({
     nome: parsed.nome + " (importado)",
     descricao: parsed.descricao,
     tipo: parsed.tipo,
-    blocks: parsed.blocks,
+    blocks,
     textFilter: parsed.textFilter ?? "",
     formato: parsed.formato ?? "pdf",
     favorito: false,
   });
+  return { modelo, removidos };
 }
 
 /* ---------- Histórico ---------- */

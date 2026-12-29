@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -9,11 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { FormDialog } from "@/components/shared";
+import { QueryFeedback } from "@/components/shared/query-feedback";
 import { toast } from "sonner";
 import { Plus, Pencil, PowerOff, Power, Tag } from "lucide-react";
 import { useCurrentUser } from "@/hooks/use-permissions";
 
-export const Route = createFileRoute("/_authenticated/tipos-unidade")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/tipos-unidade")({ 
   component: TiposUnidadePage,
 });
 
@@ -34,8 +34,10 @@ function TiposUnidadePage() {
   const [nome, setNome] = useState("");
   const [descricao, setDescricao] = useState("");
 
-  const { data: tipos = [], isLoading } = useQuery({
+  const { data: tipos = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["tipos-unidade"],
+    // Consulta só depois da trava Master.
+    enabled: isMaster,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("tipos_unidade")
@@ -47,8 +49,9 @@ function TiposUnidadePage() {
     },
   });
 
-  const { data: usoMap = {} } = useQuery({
+  const { data: usoMap = {}, isError: usoError, refetch: refetchUso } = useQuery({
     queryKey: ["tipos-unidade-uso"],
+    enabled: isMaster,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("unidades")
@@ -68,12 +71,34 @@ function TiposUnidadePage() {
     mutationFn: async () => {
       const nomeT = nome.trim();
       if (!nomeT) throw new Error("Informe o nome do tipo");
+      const duplicado = tipos.some(
+        (t) => t.id !== editing?.id && t.nome.trim().toLowerCase() === nomeT.toLowerCase(),
+      );
+      if (duplicado) throw new Error(`Já existe um tipo chamado "${nomeT}".`);
       if (editing) {
-        const { error } = await supabase
+        if (nomeT !== editing.nome) {
+          // O vínculo unidade->tipo ainda é pelo NOME (sem FK): renomear um
+          // tipo em uso quebraria as unidades cadastradas. Bloqueia até a FK.
+          const { count, error: usoErr } = await supabase
+            .from("unidades")
+            .select("id", { count: "exact", head: true })
+            .is("deleted_at", null)
+            .eq("tipo_unidade", editing.nome);
+          if (usoErr) throw usoErr;
+          if ((count ?? 0) > 0) {
+            throw new Error(
+              `Não é possível renomear: ${count} unidade(s) usam o tipo "${editing.nome}" pelo nome. ` +
+                "Altere o tipo dessas unidades primeiro ou inative este tipo e crie outro.",
+            );
+          }
+        }
+        const { data, error } = await supabase
           .from("tipos_unidade")
           .update({ nome: nomeT, descricao: descricao.trim() || null })
-          .eq("id", editing.id);
+          .eq("id", editing.id)
+          .select("id");
         if (error) throw error;
+        if (!data?.length) throw new Error("Sem permissão para alterar este tipo. Nada foi salvo.");
       } else {
         const { error } = await supabase
           .from("tipos_unidade")
@@ -95,11 +120,13 @@ function TiposUnidadePage() {
   const toggleMut = useMutation({
     mutationFn: async (t: TipoUnidade) => {
       const novo = t.status === "ativa" ? "inativa" : "ativa";
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("tipos_unidade")
         .update({ status: novo })
-        .eq("id", t.id);
+        .eq("id", t.id)
+        .select("id");
       if (error) throw error;
+      if (!data?.length) throw new Error("Sem permissão para alterar este tipo. Nada foi salvo.");
     },
     onSuccess: () => {
       toast.success("Status atualizado");
@@ -165,7 +192,14 @@ function TiposUnidadePage() {
               value={nome}
               onChange={(e) => setNome(e.target.value)}
               placeholder="Ex: UBS, Hospital, CAPS"
+              disabled={!!editing && (usoMap[editing.nome] ?? 0) > 0}
             />
+            {editing && (usoMap[editing.nome] ?? 0) > 0 && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Nome travado: {usoMap[editing.nome]} unidade(s) usam este tipo pelo nome.
+                Para trocar, altere o tipo dessas unidades ou inative este e crie outro.
+              </p>
+            )}
           </div>
           <div>
             <Label>Descrição</Label>
@@ -174,10 +208,12 @@ function TiposUnidadePage() {
         </FormDialog>
       </div>
 
-      <div className="rounded-lg border bg-card">
+      <QueryFeedback error={isError} onRetry={refetch} label="os tipos de unidade" />
+      <QueryFeedback error={usoError} onRetry={refetchUso} label="o uso dos tipos de unidade" />
+      <div className="rounded-lg border bg-card overflow-x-auto">
         {isLoading ? (
           <div className="p-6 text-sm text-muted-foreground">Carregando...</div>
-        ) : tipos.length === 0 ? (
+        ) : isError ? null : tipos.length === 0 ? (
           <div className="p-6 text-sm text-muted-foreground">Nenhum tipo cadastrado.</div>
         ) : (
           <table className="w-full text-sm">
@@ -198,7 +234,9 @@ function TiposUnidadePage() {
                     <td className="p-3 font-medium">{t.nome}</td>
                     <td className="p-3 text-muted-foreground">{t.descricao ?? "—"}</td>
                     <td className="p-3">
-                      {usoCount > 0 ? (
+                      {usoError ? (
+                        <span className="text-muted-foreground" title="Não foi possível conferir o uso">?</span>
+                      ) : usoCount > 0 ? (
                         <Badge variant="secondary">{usoCount} unidade(s)</Badge>
                       ) : (
                         <span className="text-muted-foreground">—</span>
@@ -206,7 +244,7 @@ function TiposUnidadePage() {
                     </td>
                     <td className="p-3">
                       <Badge variant={t.status === "ativa" ? "default" : "outline"}>
-                        {t.status}
+                        {{ ativa: "Ativo", inativa: "Inativo", suspensa: "Suspenso", arquivada: "Arquivado" }[t.status] ?? t.status}
                       </Badge>
                     </td>
                     <td className="p-3 text-right">
@@ -237,7 +275,8 @@ function TiposUnidadePage() {
       </div>
 
       <p className="text-xs text-muted-foreground">
-        Tipos em uso por unidades não podem ser excluídos — apenas inativados. Tipos inativos deixam
+        Tipos em uso por unidades não podem ser excluídos nem renomeados — apenas inativados
+        (o vínculo ainda é pelo nome). Tipos inativos deixam
         de aparecer no cadastro de novas unidades, mas as unidades já cadastradas continuam
         funcionando normalmente.
       </p>

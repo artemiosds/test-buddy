@@ -1,6 +1,5 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { usePermissions, useCurrentUser } from "@/hooks/use-permissions";
@@ -40,7 +39,10 @@ import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-rel
 import { relatorioPainelAbnt } from "@/lib/painel-abnt";
 
 export const Route = createFileRoute("/_authenticated/documentos-emitidos")({
-  errorComponent: ErrorComponent,
+  // A busca global chega aqui com ?busca= (ex.: código de validação).
+  validateSearch: (search: Record<string, unknown>) => ({
+    busca: typeof search.busca === "string" ? search.busca : undefined,
+  }),
   component: DocumentosEmitidosPage,
 });
 
@@ -58,18 +60,32 @@ type DocRow = {
   hash_conteudo: string;
   codigo_validacao: string;
   pdf_storage_path: string | null;
+  assinado_por_id: string | null;
 };
 
 function DocumentosEmitidosPage() {
-  const { has } = usePermissions();
-  const { data: me } = useCurrentUser();
+  const { has, isLoading: permLoading } = usePermissions();
+  const { data: me, isLoading: meLoading } = useCurrentUser();
   const isMaster = !!me?.is_master;
-  const canView = isMaster || has("documento.gerenciar") || has("relatorio.exportar");
+  // Permissão própria de leitura (documento.visualizar). relatorio.exportar
+  // não é chave de leitura/download; só libera a exportação da lista.
+  const canView = isMaster || has("documento.visualizar");
+  const canDownload = isMaster || has("documento.download");
+  const canExport = isMaster || has("relatorio.exportar");
+  // Revogar: mesma regra da RPC revogar_documento_assinado (autor ou Master).
+  const podeRevogar = (d: DocRow) => isMaster || (!!me?.id && d.assinado_por_id === me.id);
 
   const qc = useQueryClient();
   const [tipo, setTipo] = useState<string>("all");
   const [status, setStatus] = useState<string>("all");
-  const [busca, setBusca] = useState("");
+  const { busca: buscaInicial } = Route.useSearch();
+  const [busca, setBusca] = useState(buscaInicial ?? "");
+  useEffect(() => {
+    if (buscaInicial !== undefined) {
+      setBusca(buscaInicial);
+      setPage(0);
+    }
+  }, [buscaInicial]);
   const [desde, setDesde] = useState<string>("");
   const [ate, setAte] = useState<string>("");
   const [page, setPage] = useState(0);
@@ -99,14 +115,14 @@ function DocumentosEmitidosPage() {
     },
   });
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["documentos-emitidos", tipo, status, desde, ate, busca, page],
     enabled: canView,
     queryFn: async () => {
       let q = supabase
         .from("documentos_assinados")
         .select(
-          "id, documento_tipo, descricao, nome_assinante, assinado_em, status, revogado_em, motivo_revogacao, hash_sha256, codigo_validacao, pdf_storage_path, metadata",
+          "id, documento_tipo, descricao, nome_assinante, assinado_por_id, assinado_em, status, revogado_em, motivo_revogacao, hash_sha256, codigo_validacao, pdf_storage_path, metadata",
           { count: "exact" },
         )
         .order("assinado_em", { ascending: false })
@@ -142,6 +158,7 @@ function DocumentosEmitidosPage() {
         motivo_revogacao: d.motivo_revogacao,
         hash_conteudo: d.hash_sha256,
         codigo_validacao: d.codigo_validacao,
+        assinado_por_id: d.assinado_por_id ?? null,
         pdf_storage_path:
           d.pdf_storage_path ??
           (((d.metadata as Record<string, unknown> | null)?.["pdf_storage_path"] as
@@ -158,9 +175,9 @@ function DocumentosEmitidosPage() {
   const total = data?.total ?? 0;
   const totalPaginas = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  /** Contadores do período/filtro atual (sem a paginação). */
-  const { data: kpis } = useQuery({
-    queryKey: ["documentos-emitidos-kpis", desde, ate, tipo],
+  /** Contadores com os MESMOS filtros da lista (tipo/situação/período/busca), sem paginação. */
+  const { data: kpis, isLoading: kpisLoading, isError: kpisError } = useQuery({
+    queryKey: ["documentos-emitidos-kpis", desde, ate, tipo, status, busca],
     enabled: canView,
     queryFn: async () => {
       const base = () => {
@@ -170,6 +187,14 @@ function DocumentosEmitidosPage() {
         if (desde) q = q.gte("assinado_em", desde);
         if (ate) q = q.lte("assinado_em", `${ate}T23:59:59`);
         if (tipo !== "all") q = q.eq("documento_tipo", tipo);
+        if (status !== "all") q = q.eq("status", status);
+        const termo = busca.trim();
+        if (termo) {
+          const escapado = termo.replace(/[%,()]/g, " ");
+          q = q.or(
+            `descricao.ilike.%${escapado}%,nome_assinante.ilike.%${escapado}%,codigo_validacao.ilike.%${escapado}%,hash_sha256.ilike.%${escapado}%`,
+          );
+        }
         return q;
       };
       const [emitidos, ativos, revogados] = await Promise.all([
@@ -177,6 +202,7 @@ function DocumentosEmitidosPage() {
         base().eq("status", "ativo"),
         base().eq("status", "revogado"),
       ]);
+      for (const r of [emitidos, ativos, revogados]) if (r.error) throw r.error;
       return {
         emitidos: emitidos.count ?? 0,
         ativos: ativos.count ?? 0,
@@ -184,6 +210,8 @@ function DocumentosEmitidosPage() {
       };
     },
   });
+  const kpiValor = (v: number | undefined) =>
+    kpisLoading || kpisError ? "—" : (v ?? 0);
 
   const revogarMut = useMutation({
     mutationFn: async ({ id, motivo }: { id: string; motivo: string }) => {
@@ -207,6 +235,10 @@ function DocumentosEmitidosPage() {
   });
 
   async function baixarOriginal(d: DocRow) {
+    if (!canDownload) {
+      toast.error("Você não tem permissão para baixar documentos (documento.download).");
+      return;
+    }
     if (!d.pdf_storage_path) {
       toast.error("O arquivo original deste documento não foi guardado.");
       return;
@@ -254,7 +286,7 @@ function DocumentosEmitidosPage() {
         },
         {
           header: "Situação",
-          value: (d) => (d.status === "revogado" ? "Revogado" : "Ativo"),
+          value: (d) => (d.status === "revogado" ? "Revogado" : d.status === "ativo" ? "Ativo" : `Situação desconhecida (${d.status})`),
           largura: 14,
         },
         { header: "Motivo da revogação", value: (d) => d.motivo_revogacao ?? "—", largura: 45 },
@@ -264,6 +296,9 @@ function DocumentosEmitidosPage() {
     );
   }
 
+  if (permLoading || meLoading) {
+    return <div className="p-8 text-center text-muted-foreground">Carregando...</div>;
+  }
   if (!canView) {
     return (
       <div className="p-8 text-center text-muted-foreground">
@@ -283,6 +318,8 @@ function DocumentosEmitidosPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canExport && (<>
+          <span className="text-xs text-muted-foreground">Excel/PDF: só esta página ({rows.length} de {total})</span>
           <Button variant="outline" size="sm" onClick={exportarExcel} disabled={!rows.length}>
             <FileSpreadsheet className="mr-1 h-4 w-4" /> Excel
           </Button>
@@ -299,8 +336,8 @@ function DocumentosEmitidosPage() {
                 filtros: filtrosDescritivos,
                 kpis: [
                   { label: "Emitidos no filtro", valor: kpis?.emitidos ?? total },
-                  { label: "Ativos", valor: kpis?.ativos ?? 0 },
-                  { label: "Revogados", valor: kpis?.revogados ?? 0 },
+                  { label: "Ativos", valor: kpis?.ativos ?? "—" },
+                  { label: "Revogados", valor: kpis?.revogados ?? "—" },
                   { label: "Exibidos nesta página", valor: rows.length },
                 ],
                 blocos: [
@@ -315,7 +352,7 @@ function DocumentosEmitidosPage() {
                       d.descricao,
                       d.assinado_por_nome ?? "—",
                       new Date(d.assinado_em).toLocaleString("pt-BR"),
-                      d.status === "revogado" ? "Revogado" : "Ativo",
+                      d.status === "revogado" ? "Revogado" : d.status === "ativo" ? "Ativo" : `Situação desconhecida (${d.status})`,
                     ]),
                   },
                 ],
@@ -323,14 +360,15 @@ function DocumentosEmitidosPage() {
               })
             }
           />
+          </>)}
         </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
-          { label: "Emitidos no filtro", valor: kpis?.emitidos ?? total },
-          { label: "Ativos", valor: kpis?.ativos ?? 0 },
-          { label: "Revogados", valor: kpis?.revogados ?? 0 },
+          { label: "Emitidos no filtro", valor: kpiValor(kpis?.emitidos) },
+          { label: "Ativos", valor: kpiValor(kpis?.ativos) },
+          { label: "Revogados", valor: kpiValor(kpis?.revogados) },
           { label: "Exibidos nesta página", valor: rows.length },
         ].map((k) => (
           <div key={k.label} className="rounded-lg border bg-card p-3">
@@ -407,6 +445,15 @@ function DocumentosEmitidosPage() {
                   Carregando...
                 </td>
               </tr>
+            ) : isError ? (
+              <tr>
+                <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                  Não foi possível carregar os documentos.{" "}
+                  <Button size="sm" variant="outline" onClick={() => void refetch()}>
+                    Tentar novamente
+                  </Button>
+                </td>
+              </tr>
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan={7} className="p-6 text-center text-muted-foreground">
@@ -432,15 +479,19 @@ function DocumentosEmitidosPage() {
                       >
                         <ShieldOff className="h-3 w-3" /> Revogado
                       </Badge>
-                    ) : (
+                    ) : d.status === "ativo" ? (
                       <Badge variant="secondary" className="gap-1">
                         <ShieldCheck className="h-3 w-3" /> Ativo
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="gap-1" title="Situação não reconhecida — não tratar como ativo">
+                        <ShieldOff className="h-3 w-3" /> {d.status}
                       </Badge>
                     )}
                   </td>
                   <td className="px-3 py-2 text-right">
                     <div className="inline-flex gap-1">
-                      {d.pdf_storage_path && (
+                      {canDownload && d.pdf_storage_path && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -455,7 +506,8 @@ function DocumentosEmitidosPage() {
                           <Link
                             to="/assinar-pdf"
                             search={{
-                              fileUrl: `${window.location.origin}/api/public/documento-pdf/${d.id}`,
+                              fileUrl: undefined,
+                              documentoId: d.id,
                               fileName: `${d.descricao.replace(/[^a-z0-9]/gi, "_").toLowerCase()}.pdf`,
                             }}
                             title="Assinar este documento novamente com posicionamento livre"
@@ -473,7 +525,7 @@ function DocumentosEmitidosPage() {
                           <ExternalLink className="h-3.5 w-3.5" />
                         </Link>
                       </Button>
-                      {d.status !== "revogado" && (
+                      {d.status === "ativo" && podeRevogar(d) && (
                         <Button size="sm" variant="outline" onClick={() => setRevogar(d)}>
                           <Ban className="h-3.5 w-3.5 mr-1" /> Revogar
                         </Button>

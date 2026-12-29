@@ -38,7 +38,7 @@ export function Pagination({
   const to = Math.min(total, safePage * pageSize);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-muted-foreground">
+    <nav aria-label="Paginação" className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-muted-foreground">
       <div>{total === 0 ? "0 registros" : `${from}–${to} de ${total}`}</div>
       <div className="flex items-center gap-2">
         {onPageSizeChange ? (
@@ -71,7 +71,11 @@ export function Pagination({
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <span className="min-w-[80px] text-center text-xs">
+        <span
+          aria-current="page"
+          aria-live="polite"
+          className="min-w-[80px] text-center text-xs"
+        >
           Página {safePage} de {totalPages}
         </span>
         <Button
@@ -84,7 +88,7 @@ export function Pagination({
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>
-    </div>
+    </nav>
   );
 }
 

@@ -82,6 +82,7 @@ const REGISTRY: Registry = {
       "rascunho",
       "pendente",
       "enviada",
+      "parcialmente_enviada",
       "em_analise",
       "com_pendencias",
       "devolvida",
@@ -114,6 +115,14 @@ const REGISTRY: Registry = {
         colorToken: "info",
         description: "Enviada para análise da unidade responsável.",
         permission: "frequencia.enviar",
+      },
+      parcialmente_enviada: {
+        label: "Parcialmente enviada",
+        variant: "secondary",
+        className: "border border-amber-500/40 bg-amber-500/10 font-semibold text-amber-700 dark:text-amber-200",
+        icon: Clock,
+        colorToken: "warning",
+        description: "Parte dos setores já foi enviada; os demais ainda aguardam envio.",
       },
       em_analise: {
         label: "Em análise",

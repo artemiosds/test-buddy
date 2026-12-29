@@ -18,6 +18,8 @@ import {
   ATIVOS_STATUS,
   DISPONIVEL_STATUS,
   derivarSituacao,
+  grupoSituacao,
+  type GrupoSituacao,
   type SituacaoFuncional,
 } from "./situacao-funcional";
 
@@ -36,10 +38,21 @@ export const AFASTADOS_STATUS = [
   "falta_pad",
   "vacancia",
   "cedido",
+  "disposicao",
+] as const satisfies readonly SituacaoFuncional[];
+
+/** Licenças que suspendem o exercício; licença-prêmio permanece em Ativos. */
+export const LICENCAS_STATUS = [
+  "licenca",
+  "licenca_maternidade",
+  "licenca_saude",
+  "licenca_luto",
+  "licenca_sem_vencimento",
+  "licenca_estudo",
 ] as const satisfies readonly SituacaoFuncional[];
 
 /** Fora do quadro. */
-export const DESLIGADOS_STATUS = ["desligado", "inativo"] as const satisfies readonly SituacaoFuncional[];
+export const DESLIGADOS_STATUS = ["desligado", "inativo", "exoneracao_pedido"] as const satisfies readonly SituacaoFuncional[];
 
 /** Ativos que não podem ser escalados hoje. */
 export const FERIAS_LP_STATUS = ["ferias", "licenca_premio"] as const satisfies readonly SituacaoFuncional[];
@@ -53,6 +66,8 @@ export type KpisForcaTrabalho = {
   disponiveis: number;
   /** Férias + licença prêmio. */
   feriasLicencaPremio: number;
+  /** Licenças que suspendem o exercício, sem incluir licença-prêmio. */
+  licencas: number;
   /** Afastamentos/licenças legais. */
   afastados: number;
   /** Desligados/inativos. */
@@ -64,6 +79,7 @@ export const KPIS_ZERO: KpisForcaTrabalho = {
   ativos: 0,
   disponiveis: 0,
   feriasLicencaPremio: 0,
+  licencas: 0,
   afastados: 0,
   desligados: 0,
 };
@@ -73,6 +89,7 @@ export const KPI_LABEL = {
   ativos: "Ativos",
   disponiveis: "Disponível p/ Escala",
   feriasLicencaPremio: "Férias / Licença Prêmio",
+  licencas: "Licenças",
   afastados: "Afastados",
   desligados: "Desligados",
 } as const;
@@ -95,6 +112,35 @@ export function ehDesligado(situacao: SituacaoFuncional): boolean {
   return inList(DESLIGADOS_STATUS as readonly string[], situacao);
 }
 
+/** Consolida um breakdown detalhado nos mesmos grupos usados pelos painéis. */
+export type BreakdownPorGrupo = Record<GrupoSituacao, number> & {
+  feriasLicencaPremio: number;
+};
+
+export function contarBreakdownPorGrupo(
+  breakdown: Record<string, number> | null | undefined,
+): BreakdownPorGrupo {
+  const out: BreakdownPorGrupo = {
+    ativo: 0,
+    ferias: 0,
+    licenca: 0,
+    afastado: 0,
+    desligado: 0,
+    feriasLicencaPremio: 0,
+  };
+  for (const [raw, value] of Object.entries(breakdown ?? {})) {
+    const quantidade = Number(value);
+    if (!Number.isFinite(quantidade) || quantidade <= 0) continue;
+    const situacao = derivarSituacao({ id: "", situacao_funcional: raw });
+    if (situacao === "licenca_premio") {
+      out.feriasLicencaPremio += quantidade;
+      continue;
+    }
+    out[grupoSituacao(situacao)] += quantidade;
+  }
+  return out;
+}
+
 /**
  * Deriva os indicadores a partir de uma distribuição `situação -> quantidade`
  * (por exemplo o `status_breakdown` da RPC de resumo).
@@ -104,13 +150,14 @@ export function kpisDoBreakdown(
 ): KpisForcaTrabalho {
   const out: KpisForcaTrabalho = { ...KPIS_ZERO };
   for (const [raw, qtdRaw] of Object.entries(breakdown ?? {})) {
-    const qtd = Number(qtdRaw) || 0;
-    if (!qtd) continue;
+    const qtd = Number(qtdRaw);
+    if (!Number.isFinite(qtd) || qtd <= 0) continue;
     const s = derivarSituacao({ id: "", situacao_funcional: raw });
     out.total += qtd;
     if (ehAtivo(s)) out.ativos += qtd;
     if (ehDisponivel(s)) out.disponiveis += qtd;
     if (inList(FERIAS_LP_STATUS as readonly string[], s)) out.feriasLicencaPremio += qtd;
+    if (inList(LICENCAS_STATUS as readonly string[], s)) out.licencas += qtd;
     if (ehAfastado(s)) out.afastados += qtd;
     if (ehDesligado(s)) out.desligados += qtd;
   }
@@ -135,6 +182,7 @@ export function kpisDeProfissionais(
     if (ehAtivo(s)) out.ativos += 1;
     if (ehDisponivel(s)) out.disponiveis += 1;
     if (inList(FERIAS_LP_STATUS as readonly string[], s)) out.feriasLicencaPremio += 1;
+    if (inList(LICENCAS_STATUS as readonly string[], s)) out.licencas += 1;
     if (ehAfastado(s)) out.afastados += 1;
     if (ehDesligado(s)) out.desligados += 1;
   }
@@ -149,6 +197,7 @@ export type KpisSituacaoRpc = {
   ferias_licenca_premio?: number | null;
   afastados?: number | null;
   desligados?: number | null;
+  licencas?: number | null;
 } | null;
 
 export function kpisDaRpc(k: KpisSituacaoRpc): KpisForcaTrabalho {
@@ -157,6 +206,7 @@ export function kpisDaRpc(k: KpisSituacaoRpc): KpisForcaTrabalho {
     ativos: k?.ativos ?? 0,
     disponiveis: k?.disponiveis ?? 0,
     feriasLicencaPremio: k?.ferias_licenca_premio ?? 0,
+    licencas: k?.licencas ?? 0,
     afastados: k?.afastados ?? 0,
     desligados: k?.desligados ?? 0,
   };

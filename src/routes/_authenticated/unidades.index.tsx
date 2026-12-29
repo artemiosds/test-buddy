@@ -1,4 +1,7 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { RhWorkspaceLinks } from "@/components/gestao/rh-workspace-links";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -42,8 +45,10 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { formatCNPJ, formatCNES, formatPhone } from "@/utils/formatters";
 import { confirmHierarchySave } from "@/lib/confirm-hierarchy-save";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
+import { avisoExportacaoParcial } from "@/lib/exportacao-relatorio";
 
-export const Route = createFileRoute("/_authenticated/unidades/")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/unidades/")({ 
   head: () => ({ meta: [
     { title: "Unidades | Gestão da Saúde" },
     { name: "description", content: "Cadastro e organização das unidades da Secretaria Municipal de Saúde." },
@@ -100,6 +105,12 @@ type Unidade = {
 };
 
 const STATUS_OPTS: StatusEnt[] = ["ativa", "inativa", "suspensa", "arquivada"];
+const STATUS_LABEL: Record<StatusEnt, string> = {
+  ativa: "Ativas",
+  inativa: "Inativas",
+  suspensa: "Suspensas",
+  arquivada: "Arquivadas",
+};
 
 const NIVEL_COMPLEXIDADE_OPTS = [
   { value: "atencao_basica", label: "Atenção Básica" },
@@ -117,10 +128,14 @@ function UnidadesPage() {
   const askConfirm = useConfirm();
   const navigate = useNavigate();
   const canCreate = me?.is_master || has("unidade.criar") || has("unidade.gerenciar");
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const canEdit = me?.is_master || has("unidade.editar") || has("unidade.gerenciar");
   const canDelete = me?.is_master || has("unidade.excluir");
 
   const [q, setQ] = useState("");
+  const buscaRemota = useDebouncedValue(q);
+  const [statusFiltro, setStatusFiltro] = useState("todos");
+  const [semResponsavel, setSemResponsavel] = useState(false);
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -217,11 +232,11 @@ function UnidadesPage() {
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
-    isLoading,
+    isLoading, isError, refetch,
   } = useInfiniteQuery({
-    queryKey: ["unidades", q],
+    queryKey: ["unidades", buscaRemota, statusFiltro],
     initialPageParam: 0,
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       let query = supabase
         .from("unidades")
         .select(
@@ -230,10 +245,12 @@ function UnidadesPage() {
         )
         .is("deleted_at", null)
         .order("nome")
-        .range(pageParam, pageParam + PAGE_SIZE - 1);
+        .range(pageParam, pageParam + PAGE_SIZE - 1)
+        .abortSignal(signal);
 
-      if (q.trim()) {
-        const searchTerm = q.trim();
+      if (statusFiltro !== "todos") query = query.eq("status", statusFiltro as StatusEnt);
+      if (buscaRemota.trim()) {
+        const searchTerm = buscaRemota.trim();
         query = query.or(`nome.ilike.%${searchTerm}%,sigla.ilike.%${searchTerm}%,cnes.ilike.%${searchTerm}%`);
       }
 
@@ -252,6 +269,7 @@ function UnidadesPage() {
   });
 
   const unidades = useMemo(() => infiniteData?.pages.flatMap((page) => page.data) ?? [], [infiniteData]);
+  const totalUnidadesFiltro = infiniteData?.pages[0]?.count ?? null;
 
 
   const upsert = useMutation({
@@ -308,10 +326,17 @@ function UnidadesPage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const filtered = unidades;
+  const filtered = semResponsavel ? unidades.filter(unidade => !unidade.responsavel_nome?.trim()) : unidades;
+  const resumoUnidades = useMemo(() => ({
+    total: unidades.length,
+    ativas: unidades.filter((unidade) => unidade.status === "ativa").length,
+    semResponsavel: unidades.filter((unidade) => !unidade.responsavel_nome?.trim()).length,
+    secretarias: new Set(unidades.map((unidade) => unidade.secretaria_id).filter(Boolean)).size,
+  }), [unidades]);
 
 
   function exportCsv() {
+    if (!guardExportacao()) return;
     const rows = [
       ["Nome", "Sigla", "CNES", "CNPJ", "Secretaria", "Município", "Status"],
       ...filtered.map((u) => [
@@ -334,6 +359,12 @@ function UnidadesPage() {
     a.download = `unidades_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    const aviso = avisoExportacaoParcial({
+      exportados: filtered.length,
+      total: semResponsavel ? null : totalUnidadesFiltro,
+      rotuloParcial: "já carregados na tela",
+    });
+    if (aviso) toast.warning(aviso);
   }
 
   function openNew() {
@@ -388,14 +419,14 @@ function UnidadesPage() {
       {/* Header: título + busca + Nova Unidade na mesma linha */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-800">Unidades</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Unidades</h1>
+          <p className="text-sm text-muted-foreground">
             Cadastro de unidades de saúde vinculadas às secretarias.
           </p>
         </div>
-        <div className="flex flex-1 items-center gap-3 lg:max-w-xl lg:justify-end">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <div className="flex flex-1 flex-wrap items-center gap-3 lg:max-w-xl lg:justify-end">
+          <div className="relative min-w-0 basis-full sm:basis-auto sm:flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Buscar por nome, sigla ou CNES"
               className="h-11 rounded-xl border-border bg-card pl-9 shadow-sm transition focus-visible:ring-2 focus-visible:ring-ring/30"
@@ -406,6 +437,8 @@ function UnidadesPage() {
           <Button
             type="button"
             onClick={exportCsv}
+            disabled={!canExport || !filtered.length}
+            title={tituloSemPermissao ?? avisoExportacaoParcial({ exportados: filtered.length, total: semResponsavel ? null : totalUnidadesFiltro, rotuloParcial: "já carregados na tela" }) ?? undefined}
             variant="outline"
             className="h-11 shrink-0 rounded-xl border-border bg-card px-4 font-medium text-foreground shadow-sm transition hover:-translate-y-px hover:border-border hover:bg-muted"
           >
@@ -739,10 +772,26 @@ function UnidadesPage() {
         </div>
       </div>
 
+      <RhWorkspaceLinks />
+      <section aria-label="Resumo das unidades" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard label="Unidades carregadas" value={isLoading || isError ? "—" : resumoUnidades.total} loading={isLoading} hint="Toque para limpar os filtros" onClick={() => { setQ(""); setStatusFiltro("todos"); setSemResponsavel(false); }} />
+        <KpiCard label="Ativas (carregadas)" value={isLoading || isError ? "—" : resumoUnidades.ativas} loading={isLoading} hint="Toque para filtrar as ativas" onClick={() => setStatusFiltro(statusFiltro === "ativa" ? "todos" : "ativa")} pressed={statusFiltro === "ativa"} />
+        <KpiCard label="Sem responsável (carregadas)" value={isLoading || isError ? "—" : resumoUnidades.semResponsavel} loading={isLoading} hint="Toque para filtrar" onClick={() => setSemResponsavel((v) => !v)} pressed={semResponsavel} />
+        <KpiCard label="Secretarias (carregadas)" value={isLoading || isError ? "—" : resumoUnidades.secretarias} loading={isLoading} />
+      </section>
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3">
+        <select aria-label="Status das unidades" className="h-9 rounded-md border bg-background px-2 text-sm" value={statusFiltro} onChange={event => setStatusFiltro(event.target.value)}>
+          <option value="todos">Todos os status</option>{STATUS_OPTS.map(status => <option key={status} value={status}>{STATUS_LABEL[status]}</option>)}
+        </select>
+        <Button size="sm" variant={semResponsavel ? "secondary" : "outline"} aria-pressed={semResponsavel} onClick={() => setSemResponsavel(value => !value)}>Sem responsável informado</Button>
+        <Button size="sm" variant="ghost" onClick={() => { setQ(""); setStatusFiltro("todos"); setSemResponsavel(false); }}>Limpar filtros</Button>
+        <p aria-live="polite" className="text-xs text-muted-foreground">{q !== buscaRemota ? "Atualizando busca… " : ""}{filtered.length} unidades exibidas de {unidades.length} carregadas. O filtro de responsável e o CSV usam os registros carregados; use Carregar mais para ampliar.</p>
+      </div>
+      <QueryFeedback error={isError} onRetry={refetch} label="as unidades" />
       {/* Card principal envolvendo a lista */}
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-[0_4px_6px_-1px_rgba(0,0,0,0.05)]">
         {/* Cabeçalho de colunas (desktop) */}
-        <div className="hidden border-b border-slate-100 bg-slate-50/60 px-6 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-600 lg:grid lg:grid-cols-[minmax(0,2.2fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_120px] lg:gap-4">
+        <div className="hidden border-b border-border bg-muted/40 px-6 py-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground lg:grid lg:grid-cols-[minmax(0,2.2fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_120px] lg:gap-4">
           <span>Nome</span>
           <span>Sigla</span>
           <span>CNES</span>
@@ -751,12 +800,12 @@ function UnidadesPage() {
           <span className="text-right">Ações</span>
         </div>
 
-        <div className="divide-y divide-slate-100">
+        <div className="divide-y divide-border">
           {isLoading ? (
-            <div className="p-10 text-center text-sm text-slate-500">Carregando...</div>
-          ) : filtered.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-500">
-              Nenhuma unidade cadastrada.
+            <div className="p-10 text-center text-sm text-muted-foreground">Carregando...</div>
+          ) : isError ? null : filtered.length === 0 ? (
+            <div className="p-10 text-center text-sm text-muted-foreground">
+              Nenhuma unidade encontrada para os filtros.
             </div>
           ) : (
             filtered.map((u) => (
@@ -766,28 +815,28 @@ function UnidadesPage() {
                 tabIndex={0}
                 onClick={() => navigate({ to: "/unidades/$id", params: { id: u.id } })}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
                     navigate({ to: "/unidades/$id", params: { id: u.id } });
                   }
                 }}
-                className="group grid cursor-pointer grid-cols-1 items-center gap-3 px-6 py-4 transition-colors duration-150 hover:bg-slate-50 focus-visible:bg-slate-50 focus-visible:outline-none lg:grid-cols-[minmax(0,2.2fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_120px] lg:gap-4"
+                className="group grid cursor-pointer grid-cols-1 items-center gap-3 px-6 py-4 transition-colors duration-150 hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none lg:grid-cols-[minmax(0,2.2fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_120px] lg:gap-4"
               >
                 <div className="min-w-0">
-                  <div className="truncate text-[14.5px] font-semibold text-slate-800 transition group-hover:text-slate-900">
+                  <div className="truncate text-[14.5px] font-semibold text-foreground transition group-hover:text-foreground">
                     {u.nome}
                   </div>
-                  <div className="mt-0.5 text-xs text-slate-400 lg:hidden">
+                  <div className="mt-0.5 text-xs text-muted-foreground lg:hidden">
                     {u.sigla ?? "—"} · CNES {u.cnes ?? "—"}
                   </div>
                 </div>
-                <div className="hidden truncate text-sm text-slate-500 lg:block">
+                <div className="hidden truncate text-sm text-muted-foreground lg:block">
                   {u.sigla ?? "—"}
                 </div>
-                <div className="hidden truncate text-sm text-slate-500 lg:block">
+                <div className="hidden truncate text-sm text-muted-foreground lg:block">
                   {u.cnes ?? "—"}
                 </div>
-                <div className="hidden truncate text-sm text-slate-500 lg:block">
+                <div className="hidden truncate text-sm text-muted-foreground lg:block">
                   {u.secretaria?.sigla ?? u.secretaria?.nome ?? "—"}
                 </div>
                 <div className="flex lg:block">
@@ -801,7 +850,7 @@ function UnidadesPage() {
                     to="/unidades/$id"
                     params={{ id: u.id }}
                     title="Painel da unidade"
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-slate-100 hover:text-slate-700"
                   >
                     <LayoutDashboard className="h-4 w-4" strokeWidth={2} />
                   </Link>
@@ -842,7 +891,7 @@ function UnidadesPage() {
         </div>
         
         {hasNextPage && (
-          <div className="flex justify-center p-6 border-t border-slate-100 bg-slate-50/30">
+          <div className="flex justify-center p-6 border-t border-border bg-slate-50/30">
             <Button 
               variant="outline" 
               onClick={() => fetchNextPage()} 
@@ -868,7 +917,7 @@ function StatusPill({ status }: { status: StatusEnt }) {
     },
     inativa: {
       label: "Inativa",
-      cls: "bg-slate-100 text-slate-600 ring-slate-200",
+      cls: "bg-slate-100 text-muted-foreground ring-slate-200",
       dot: "bg-slate-400",
     },
     suspensa: {

@@ -30,6 +30,7 @@ import { Route as AuthenticatedGestaoProfissionaisRouteImport } from './routes/_
 import { Route as AuthenticatedGestaoRhRouteImport } from './routes/_authenticated/gestao-rh'
 import { Route as AuthenticatedLayoutsImportacaoRouteImport } from './routes/_authenticated/layouts-importacao'
 import { Route as AuthenticatedNotificacoesRouteImport } from './routes/_authenticated/notificacoes'
+import { Route as AuthenticatedOficiosRouteImport } from './routes/_authenticated/oficios'
 import { Route as AuthenticatedPendenciasRouteImport } from './routes/_authenticated/pendencias'
 import { Route as AuthenticatedProfissionaisRouteImport } from './routes/_authenticated/profissionais'
 import { Route as AuthenticatedRelatorioInteligenteRouteImport } from './routes/_authenticated/relatorio-inteligente'
@@ -79,6 +80,7 @@ import { Route as AuthenticatedRelatoriosGerenciaisEstruturaRouteImport } from '
 import { Route as AuthenticatedRelatoriosGerenciaisFuncoesRouteImport } from './routes/_authenticated/relatorios-gerenciais.funcoes'
 import { Route as AuthenticatedRelatoriosGerenciaisGeralCargosRouteImport } from './routes/_authenticated/relatorios-gerenciais.geral-cargos'
 import { Route as AuthenticatedRelatoriosGerenciaisPisoRouteImport } from './routes/_authenticated/relatorios-gerenciais.piso'
+import { Route as AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRouteImport } from './routes/_authenticated/relatorios-gerenciais.planilha-geral-servidores'
 import { Route as AuthenticatedRelatoriosGerenciaisProfissionaisRouteImport } from './routes/_authenticated/relatorios-gerenciais.profissionais'
 import { Route as AuthenticatedRelatoriosGerenciaisSalariosRouteImport } from './routes/_authenticated/relatorios-gerenciais.salarios'
 import { Route as AuthenticatedRelatoriosGerenciaisSetoresRouteImport } from './routes/_authenticated/relatorios-gerenciais.setores'
@@ -210,6 +212,11 @@ const AuthenticatedNotificacoesRoute =
     path: '/notificacoes',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
+const AuthenticatedOficiosRoute = AuthenticatedOficiosRouteImport.update({
+  id: '/oficios',
+  path: '/oficios',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
 const AuthenticatedPendenciasRoute = AuthenticatedPendenciasRouteImport.update({
   id: '/pendencias',
   path: '/pendencias',
@@ -495,6 +502,12 @@ const AuthenticatedRelatoriosGerenciaisPisoRoute =
     path: '/piso',
     getParentRoute: () => AuthenticatedRelatoriosGerenciaisRoute,
   } as any)
+const AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute =
+  AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRouteImport.update({
+    id: '/planilha-geral-servidores',
+    path: '/planilha-geral-servidores',
+    getParentRoute: () => AuthenticatedRelatoriosGerenciaisRoute,
+  } as any)
 const AuthenticatedRelatoriosGerenciaisProfissionaisRoute =
   AuthenticatedRelatoriosGerenciaisProfissionaisRouteImport.update({
     id: '/profissionais',
@@ -614,6 +627,7 @@ export interface FileRoutesByFullPath {
   '/gestao-rh': typeof AuthenticatedGestaoRhRoute
   '/layouts-importacao': typeof AuthenticatedLayoutsImportacaoRoute
   '/notificacoes': typeof AuthenticatedNotificacoesRoute
+  '/oficios': typeof AuthenticatedOficiosRoute
   '/pendencias': typeof AuthenticatedPendenciasRoute
   '/profissionais': typeof AuthenticatedProfissionaisRouteWithChildren
   '/relatorio-inteligente': typeof AuthenticatedRelatorioInteligenteRoute
@@ -658,6 +672,7 @@ export interface FileRoutesByFullPath {
   '/relatorios-gerenciais/funcoes': typeof AuthenticatedRelatoriosGerenciaisFuncoesRoute
   '/relatorios-gerenciais/geral-cargos': typeof AuthenticatedRelatoriosGerenciaisGeralCargosRoute
   '/relatorios-gerenciais/piso': typeof AuthenticatedRelatoriosGerenciaisPisoRoute
+  '/relatorios-gerenciais/planilha-geral-servidores': typeof AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute
   '/relatorios-gerenciais/profissionais': typeof AuthenticatedRelatoriosGerenciaisProfissionaisRoute
   '/relatorios-gerenciais/salarios': typeof AuthenticatedRelatoriosGerenciaisSalariosRoute
   '/relatorios-gerenciais/setores': typeof AuthenticatedRelatoriosGerenciaisSetoresRoute
@@ -701,6 +716,7 @@ export interface FileRoutesByTo {
   '/gestao-rh': typeof AuthenticatedGestaoRhRoute
   '/layouts-importacao': typeof AuthenticatedLayoutsImportacaoRoute
   '/notificacoes': typeof AuthenticatedNotificacoesRoute
+  '/oficios': typeof AuthenticatedOficiosRoute
   '/pendencias': typeof AuthenticatedPendenciasRoute
   '/profissionais': typeof AuthenticatedProfissionaisRouteWithChildren
   '/relatorio-inteligente': typeof AuthenticatedRelatorioInteligenteRoute
@@ -745,6 +761,7 @@ export interface FileRoutesByTo {
   '/relatorios-gerenciais/funcoes': typeof AuthenticatedRelatoriosGerenciaisFuncoesRoute
   '/relatorios-gerenciais/geral-cargos': typeof AuthenticatedRelatoriosGerenciaisGeralCargosRoute
   '/relatorios-gerenciais/piso': typeof AuthenticatedRelatoriosGerenciaisPisoRoute
+  '/relatorios-gerenciais/planilha-geral-servidores': typeof AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute
   '/relatorios-gerenciais/profissionais': typeof AuthenticatedRelatoriosGerenciaisProfissionaisRoute
   '/relatorios-gerenciais/salarios': typeof AuthenticatedRelatoriosGerenciaisSalariosRoute
   '/relatorios-gerenciais/setores': typeof AuthenticatedRelatoriosGerenciaisSetoresRoute
@@ -790,6 +807,7 @@ export interface FileRoutesById {
   '/_authenticated/gestao-rh': typeof AuthenticatedGestaoRhRoute
   '/_authenticated/layouts-importacao': typeof AuthenticatedLayoutsImportacaoRoute
   '/_authenticated/notificacoes': typeof AuthenticatedNotificacoesRoute
+  '/_authenticated/oficios': typeof AuthenticatedOficiosRoute
   '/_authenticated/pendencias': typeof AuthenticatedPendenciasRoute
   '/_authenticated/profissionais': typeof AuthenticatedProfissionaisRouteWithChildren
   '/_authenticated/relatorio-inteligente': typeof AuthenticatedRelatorioInteligenteRoute
@@ -835,6 +853,7 @@ export interface FileRoutesById {
   '/_authenticated/relatorios-gerenciais/funcoes': typeof AuthenticatedRelatoriosGerenciaisFuncoesRoute
   '/_authenticated/relatorios-gerenciais/geral-cargos': typeof AuthenticatedRelatoriosGerenciaisGeralCargosRoute
   '/_authenticated/relatorios-gerenciais/piso': typeof AuthenticatedRelatoriosGerenciaisPisoRoute
+  '/_authenticated/relatorios-gerenciais/planilha-geral-servidores': typeof AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute
   '/_authenticated/relatorios-gerenciais/profissionais': typeof AuthenticatedRelatoriosGerenciaisProfissionaisRoute
   '/_authenticated/relatorios-gerenciais/salarios': typeof AuthenticatedRelatoriosGerenciaisSalariosRoute
   '/_authenticated/relatorios-gerenciais/setores': typeof AuthenticatedRelatoriosGerenciaisSetoresRoute
@@ -881,6 +900,7 @@ export interface FileRouteTypes {
     | '/gestao-rh'
     | '/layouts-importacao'
     | '/notificacoes'
+    | '/oficios'
     | '/pendencias'
     | '/profissionais'
     | '/relatorio-inteligente'
@@ -925,6 +945,7 @@ export interface FileRouteTypes {
     | '/relatorios-gerenciais/funcoes'
     | '/relatorios-gerenciais/geral-cargos'
     | '/relatorios-gerenciais/piso'
+    | '/relatorios-gerenciais/planilha-geral-servidores'
     | '/relatorios-gerenciais/profissionais'
     | '/relatorios-gerenciais/salarios'
     | '/relatorios-gerenciais/setores'
@@ -968,6 +989,7 @@ export interface FileRouteTypes {
     | '/gestao-rh'
     | '/layouts-importacao'
     | '/notificacoes'
+    | '/oficios'
     | '/pendencias'
     | '/profissionais'
     | '/relatorio-inteligente'
@@ -1012,6 +1034,7 @@ export interface FileRouteTypes {
     | '/relatorios-gerenciais/funcoes'
     | '/relatorios-gerenciais/geral-cargos'
     | '/relatorios-gerenciais/piso'
+    | '/relatorios-gerenciais/planilha-geral-servidores'
     | '/relatorios-gerenciais/profissionais'
     | '/relatorios-gerenciais/salarios'
     | '/relatorios-gerenciais/setores'
@@ -1056,6 +1079,7 @@ export interface FileRouteTypes {
     | '/_authenticated/gestao-rh'
     | '/_authenticated/layouts-importacao'
     | '/_authenticated/notificacoes'
+    | '/_authenticated/oficios'
     | '/_authenticated/pendencias'
     | '/_authenticated/profissionais'
     | '/_authenticated/relatorio-inteligente'
@@ -1101,6 +1125,7 @@ export interface FileRouteTypes {
     | '/_authenticated/relatorios-gerenciais/funcoes'
     | '/_authenticated/relatorios-gerenciais/geral-cargos'
     | '/_authenticated/relatorios-gerenciais/piso'
+    | '/_authenticated/relatorios-gerenciais/planilha-geral-servidores'
     | '/_authenticated/relatorios-gerenciais/profissionais'
     | '/_authenticated/relatorios-gerenciais/salarios'
     | '/_authenticated/relatorios-gerenciais/setores'
@@ -1289,6 +1314,13 @@ declare module '@tanstack/react-router' {
       path: '/notificacoes'
       fullPath: '/notificacoes'
       preLoaderRoute: typeof AuthenticatedNotificacoesRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/oficios': {
+      id: '/_authenticated/oficios'
+      path: '/oficios'
+      fullPath: '/oficios'
+      preLoaderRoute: typeof AuthenticatedOficiosRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/pendencias': {
@@ -1634,6 +1666,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRelatoriosGerenciaisPisoRouteImport
       parentRoute: typeof AuthenticatedRelatoriosGerenciaisRoute
     }
+    '/_authenticated/relatorios-gerenciais/planilha-geral-servidores': {
+      id: '/_authenticated/relatorios-gerenciais/planilha-geral-servidores'
+      path: '/planilha-geral-servidores'
+      fullPath: '/relatorios-gerenciais/planilha-geral-servidores'
+      preLoaderRoute: typeof AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRouteImport
+      parentRoute: typeof AuthenticatedRelatoriosGerenciaisRoute
+    }
     '/_authenticated/relatorios-gerenciais/profissionais': {
       id: '/_authenticated/relatorios-gerenciais/profissionais'
       path: '/profissionais'
@@ -1791,6 +1830,7 @@ interface AuthenticatedRelatoriosGerenciaisRouteChildren {
   AuthenticatedRelatoriosGerenciaisFuncoesRoute: typeof AuthenticatedRelatoriosGerenciaisFuncoesRoute
   AuthenticatedRelatoriosGerenciaisGeralCargosRoute: typeof AuthenticatedRelatoriosGerenciaisGeralCargosRoute
   AuthenticatedRelatoriosGerenciaisPisoRoute: typeof AuthenticatedRelatoriosGerenciaisPisoRoute
+  AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute: typeof AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute
   AuthenticatedRelatoriosGerenciaisProfissionaisRoute: typeof AuthenticatedRelatoriosGerenciaisProfissionaisRoute
   AuthenticatedRelatoriosGerenciaisSalariosRoute: typeof AuthenticatedRelatoriosGerenciaisSalariosRoute
   AuthenticatedRelatoriosGerenciaisSetoresRoute: typeof AuthenticatedRelatoriosGerenciaisSetoresRoute
@@ -1812,6 +1852,8 @@ const AuthenticatedRelatoriosGerenciaisRouteChildren: AuthenticatedRelatoriosGer
       AuthenticatedRelatoriosGerenciaisGeralCargosRoute,
     AuthenticatedRelatoriosGerenciaisPisoRoute:
       AuthenticatedRelatoriosGerenciaisPisoRoute,
+    AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute:
+      AuthenticatedRelatoriosGerenciaisPlanilhaGeralServidoresRoute,
     AuthenticatedRelatoriosGerenciaisProfissionaisRoute:
       AuthenticatedRelatoriosGerenciaisProfissionaisRoute,
     AuthenticatedRelatoriosGerenciaisSalariosRoute:
@@ -1884,6 +1926,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedGestaoRhRoute: typeof AuthenticatedGestaoRhRoute
   AuthenticatedLayoutsImportacaoRoute: typeof AuthenticatedLayoutsImportacaoRoute
   AuthenticatedNotificacoesRoute: typeof AuthenticatedNotificacoesRoute
+  AuthenticatedOficiosRoute: typeof AuthenticatedOficiosRoute
   AuthenticatedPendenciasRoute: typeof AuthenticatedPendenciasRoute
   AuthenticatedProfissionaisRoute: typeof AuthenticatedProfissionaisRouteWithChildren
   AuthenticatedRelatorioInteligenteRoute: typeof AuthenticatedRelatorioInteligenteRoute
@@ -1945,6 +1988,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedGestaoRhRoute: AuthenticatedGestaoRhRoute,
   AuthenticatedLayoutsImportacaoRoute: AuthenticatedLayoutsImportacaoRoute,
   AuthenticatedNotificacoesRoute: AuthenticatedNotificacoesRoute,
+  AuthenticatedOficiosRoute: AuthenticatedOficiosRoute,
   AuthenticatedPendenciasRoute: AuthenticatedPendenciasRoute,
   AuthenticatedProfissionaisRoute: AuthenticatedProfissionaisRouteWithChildren,
   AuthenticatedRelatorioInteligenteRoute:

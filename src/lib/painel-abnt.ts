@@ -73,6 +73,7 @@ export function kpisAbnt(
     "ativos",
     "disponiveis",
     "feriasLicencaPremio",
+    "licencas",
     "afastados",
     "desligados",
   ];

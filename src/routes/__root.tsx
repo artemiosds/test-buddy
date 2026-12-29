@@ -12,7 +12,7 @@ import { useEffect, type ReactNode, useMemo } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { installBrowserErrorHandlers, logger } from "../lib/logger";
-import { registerServiceWorker } from "../lib/pwa";
+import { ehErroChunkDesatualizado, registerServiceWorker } from "../lib/pwa";
 import { Toaster } from "@/components/ui/sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { ConfirmProvider } from "@/components/shared/ConfirmDialog";
@@ -37,7 +37,7 @@ function NotFoundComponent() {
             to="/"
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Go home
+            Ir para o início
           </Link>
         </div>
       </div>
@@ -48,35 +48,60 @@ function NotFoundComponent() {
 function ErrorComponent({ error: rawError, reset }: { error: unknown; reset: () => void }) {
   const error = rawError as Error;
   const router = useRouter();
+  const chunkDesatualizado = ehErroChunkDesatualizado(error);
   useEffect(() => {
     logger.error("route.error_boundary", { error });
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
-  }, [error]);
+    // Página aberta antes de uma publicação tenta carregar chunk que já não
+    // existe no servidor (sintoma: "esta página não carregou" ao navegar ou
+    // filtrar, e "tentar novamente" funciona). Recarrega uma única vez para
+    // pegar a versão atual; a trava em sessionStorage evita laço de reload.
+    if (chunkDesatualizado && typeof window !== "undefined") {
+      const chave = "chunk-reload-unico";
+      const ultimo = Number(window.sessionStorage.getItem(chave) ?? 0);
+      // Trava com validade: evita laço de reload, mas não bloqueia para
+      // sempre uma recuperação legítima após nova publicação na sessão.
+      if (!ultimo || Date.now() - ultimo > 5 * 60_000) {
+        window.sessionStorage.setItem(chave, String(Date.now()));
+        window.location.reload();
+      }
+    }
+  }, [error, chunkDesatualizado]);
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          This page didn't load
+          Esta página não carregou
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Something went wrong on our end. You can try refreshing or head back home.
+          Algo deu errado. Tente novamente ou volte para o início.
         </p>
+        {error?.message ? (
+          <p className="mt-3 break-words rounded-md bg-muted px-3 py-2 font-mono text-[11px] text-muted-foreground">
+            {error.name ? `${error.name}: ` : ""}
+            {error.message}
+          </p>
+        ) : null}
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
+              if (chunkDesatualizado) {
+                window.location.reload();
+                return;
+              }
               router.invalidate();
               reset();
             }}
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Try again
+            Tente novamente
           </button>
           <a
             href="/"
             className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
           >
-            Go home
+            Ir para o início
           </a>
         </div>
       </div>
@@ -135,8 +160,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="pt-BR" translate="no" className="notranslate">
       <head>
+        <meta name="google" content="notranslate" />
         <HeadContent />
       </head>
       <body>

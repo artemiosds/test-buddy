@@ -1,9 +1,8 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { FileSpreadsheet, FileType, Loader2, Save } from "lucide-react";
+import { Download, FileSpreadsheet, FileType, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -20,6 +19,8 @@ import {
 } from "@/components/ui/select";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { DetailSkeleton } from "@/components/shared/Skeletons";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 import {
   getGeralCargos,
@@ -28,8 +29,7 @@ import {
   type LinhaCargo,
   type ModoGeralCargos,
 } from "@/lib/geral-cargos";
-import { exportarGeralCargosXlsx } from "@/lib/geral-cargos-export";
-import { exportarGeralCargosDocx } from "@/lib/geral-cargos-docx";
+import { exportarGeralCargosCsv } from "@/lib/geral-cargos-csv-export";
 import { gerarParecerGeralCargos, parecerReserva } from "@/lib/geral-cargos-parecer.functions";
 import { listarDePara } from "@/lib/cargo-categorias";
 import {
@@ -38,6 +38,8 @@ import {
   type DeParaFuncoes,
 } from "@/lib/funcao-categorias";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ListChecks } from "lucide-react";
 
@@ -53,7 +55,7 @@ const BLOCOS_OPC = [
 
 
 export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/geral-cargos")({
-  errorComponent: ErrorComponent,
+  
   component: GeralCargosPage,
 });
 
@@ -231,6 +233,32 @@ function TabelaCargos({ linhas, titulo, coluna = "Nome do cargo" }: { linhas: Li
  * `municipio_config.parametros.funcoes_depara`, junto dos demais parâmetros
  * (não sobrescreve folha financeira, prazos nem assinatura de PDF).
  */
+function DeParaFuncoesEditorLazy() {
+  const [aberto, setAberto] = useState(false);
+
+  return (
+    <section className="rounded-lg border bg-card">
+      <button
+        type="button"
+        aria-expanded={aberto}
+        aria-controls="de-para-funcoes-editor"
+        onClick={() => setAberto((value) => !value)}
+        className="flex w-full items-center justify-between gap-3 p-3 text-left text-sm font-semibold hover:bg-muted/40"
+      >
+        <span>Configuração municipal — De-Para de funções gratificadas</span>
+        <span className="text-xs font-medium text-primary">
+          {aberto ? "Recolher" : "Abrir configuração"}
+        </span>
+      </button>
+      {aberto && (
+        <div id="de-para-funcoes-editor" className="border-t p-3">
+          <DeParaFuncoesEditor />
+        </div>
+      )}
+    </section>
+  );
+}
+
 function DeParaFuncoesEditor() {
   const qc = useQueryClient();
   const { has } = usePermissions();
@@ -421,11 +449,15 @@ function DeParaFuncoesEditor() {
 }
 
 function GeralCargosPage() {
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
+  const contexto = useRelatoriosGerenciaisContexto();
+  const routeNavigate = useNavigate({ from: Route.fullPath });
   const [modo, setModo] = useState<ModoGeralCargos>("ativos");
   const [agrupamento, setAgrupamento] = useState<AgrupamentoCargos>("categoria");
-  const [sempreRecente, setSempreRecente] = useState(true);
-  const [competenciaId, setCompetenciaId] = useState<string | null>(null);
+  const [sempreRecente, setSempreRecente] = useState(!contexto.competenciaId);
+  const [competenciaId, setCompetenciaId] = useState<string | null>(contexto.competenciaId);
   const [gerandoWord, setGerandoWord] = useState(false);
+  const [gerandoExcel, setGerandoExcel] = useState(false);
   const [blocosSel, setBlocosSel] = useState<Set<string>>(
     () => new Set(BLOCOS_OPC.map((b) => b.k)),
   );
@@ -456,15 +488,17 @@ function GeralCargosPage() {
 
 
   const { data: competencias = [] } = useCompetencias();
+  useEffect(() => {
+    setCompetenciaId(contexto.competenciaId);
+    setSempreRecente(!contexto.competenciaId);
+  }, [contexto.competenciaId]);
   const competencia = sempreRecente
     ? (competencias[0]?.label ?? "Cadastro atual")
-    : (competencias.find((c) => c.id === competenciaId)?.label ??
-      competencias[0]?.label ??
-      "Cadastro atual");
+    : (competencias.find((c) => c.id === competenciaId)?.label ?? contexto.competenciaLabel);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["geral-cargos", modo, agrupamento],
-    queryFn: () => getGeralCargos(modo, agrupamento),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["geral-cargos", modo, agrupamento, contexto.unidadeId],
+    queryFn: () => getGeralCargos(modo, agrupamento, contexto.unidadeId),
     staleTime: 60_000,
   });
 
@@ -812,12 +846,13 @@ function GeralCargosPage() {
     return {
       arquivo: `geral-cargos-${modo}`,
       titulo: "Relatório Geral de Cargos",
-      subtitulo: `${escopoLabel} · ${agrupLabel} · ${competencia}`,
+      subtitulo: `${escopoLabel} · ${agrupLabel} · ${competencia} · ${contexto.unidadeLabel}`,
       orientacao: "landscape" as const,
       filtros: [
         { label: "Escopo", valor: modo === "ativos" ? "Somente Ativos" : "Geral (Quadro Completo)" },
         { label: "Agrupamento", valor: agrupLabel },
-        { label: "Competência", valor: competencia },
+        { label: "Competência (referência)", valor: competencia },
+        { label: "Unidade", valor: contexto.unidadeLabel },
       ],
       kpis: kpisRelatorio(),
       resumo: resumoExecutivo(),
@@ -863,11 +898,32 @@ function GeralCargosPage() {
     };
   }
 
+  async function baixarExcel() {
+    if (!data || !guardExportacao()) return;
+    setGerandoExcel(true);
+    try {
+      const { exportarGeralCargosXlsx } = await import("@/lib/geral-cargos-export");
+      exportarGeralCargosXlsx(data, {
+        modo,
+        competencia,
+        unidade: contexto.unidadeLabel,
+        agrupamento: agrupLabel,
+        agrupamentoFuncoes: funcaoLabel,
+        blocos: blocosSel,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o Excel.");
+    } finally {
+      setGerandoExcel(false);
+    }
+  }
+
   async function baixarWord() {
-    if (!data) return;
+    if (!data || !guardExportacao()) return;
     setGerandoWord(true);
     try {
       const parecer = await obterParecer();
+      const { exportarGeralCargosDocx } = await import("@/lib/geral-cargos-docx");
       await exportarGeralCargosDocx(dadosSel(), {
         modo,
         competencia,
@@ -888,6 +944,7 @@ function GeralCargosPage() {
 
   return (
     <div className="space-y-5">
+      <QueryFeedback error={isError} onRetry={() => refetch()} label="o relatório Geral Cargos" />
       {/* ---------------------------------------------------------- controles */}
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
@@ -897,6 +954,7 @@ function GeralCargosPage() {
             onValueChange={(v) => {
               setCompetenciaId(v);
               setSempreRecente(false);
+              routeNavigate({ search: (prev) => ({ ...prev, competencia: v }), replace: true });
             }}
             disabled={!competencias.length}
           >
@@ -915,7 +973,14 @@ function GeralCargosPage() {
         <label className="flex items-center gap-2 pb-2 text-sm text-muted-foreground">
           <Checkbox
             checked={sempreRecente}
-            onCheckedChange={(v) => setSempreRecente(Boolean(v))}
+            onCheckedChange={(v) => {
+              const recente = Boolean(v);
+              setSempreRecente(recente);
+              routeNavigate({
+                search: (prev) => ({ ...prev, competencia: recente ? undefined : competenciaId ?? undefined }),
+                replace: true,
+              });
+            }}
           />
           sempre a mais recente
         </label>
@@ -974,25 +1039,35 @@ function GeralCargosPage() {
           <Button
             size="sm"
             variant="outline"
-            disabled={!data}
+            disabled={!canExport || !data}
+            title={tituloSemPermissao}
             onClick={() =>
-              data &&
-                exportarGeralCargosXlsx(data, {
+              data && guardExportacao() &&
+                exportarGeralCargosCsv(data, {
                   modo,
                   competencia,
+                  unidade: contexto.unidadeLabel,
                   agrupamento: agrupLabel,
                   agrupamentoFuncoes: funcaoLabel,
                   blocos: blocosSel,
                 })
             }
           >
-            <FileSpreadsheet className="mr-1 h-4 w-4" /> Excel
+            <Download className="mr-1 h-4 w-4" /> CSV
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canExport || !data || gerandoExcel} title={tituloSemPermissao}
+            onClick={() => void baixarExcel()}
+          >
+            <FileSpreadsheet className="mr-1 h-4 w-4" /> {gerandoExcel ? "Gerando Excel…" : "Excel"}
           </Button>
           <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!data} label="PDF" />
           <Button
             size="sm"
             variant="outline"
-            disabled={!data || gerandoWord}
+            disabled={!canExport || !data || gerandoWord} title={tituloSemPermissao}
             onClick={() => void baixarWord()}
           >
             {gerandoWord ? (
@@ -1006,11 +1081,7 @@ function GeralCargosPage() {
         </div>
       </div>
 
-      {isLoading && (
-        <div className="rounded-md border bg-card p-6 text-center text-muted-foreground">
-          Carregando…
-        </div>
-      )}
+      {isLoading && <DetailSkeleton blocks={3} />}
 
       {data && (
         <>
@@ -1211,7 +1282,7 @@ function GeralCargosPage() {
             </p>
           </details>
 
-          <DeParaFuncoesEditor />
+          <DeParaFuncoesEditorLazy />
         </>
       )}
     </div>

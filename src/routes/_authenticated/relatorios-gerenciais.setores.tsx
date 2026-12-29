@@ -1,27 +1,23 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FilterBar } from "@/components/shared/FilterBar";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "sonner";
 import { downloadCsv } from "@/lib/csv-export";
 import { listSetoresGerencial, type SetorPreset } from "@/lib/relatorios-gerenciais";
-import { useUnidadesLookup } from "@/hooks/use-lookups";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/setores")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/setores")({ 
   component: SetoresGerencial,
 });
 
@@ -33,13 +29,14 @@ const PRESETS: { value: SetorPreset; label: string }[] = [
 ];
 
 function SetoresGerencial() {
+  const contexto = useRelatoriosGerenciaisContexto();
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [preset, setPreset] = useState<SetorPreset>("todos");
-  const [unidadeId, setUnidadeId] = useState<string>("");
-  const unidades = useUnidadesLookup();
+  const [exportandoXlsx, setExportandoXlsx] = useState(false);
 
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: ["rel-ger", "setores", preset, unidadeId],
-    queryFn: () => listSetoresGerencial(preset, unidadeId || null),
+  const { data: rows = [], isLoading, isError, refetch } = useQuery({
+    queryKey: ["rel-ger", "setores", preset, contexto.unidadeId],
+    queryFn: () => listSetoresGerencial(preset, contexto.unidadeId),
     staleTime: 60_000,
   });
 
@@ -52,7 +49,8 @@ function SetoresGerencial() {
   );
 
   function exportCsv() {
-    downloadCsv(`setores-${preset}.csv`, rows, [
+    if (!guardExportacao()) return;
+    downloadCsv(`setores-${preset}-${contexto.arquivoContexto}`, rows, [
       { header: "Setor", value: (r) => r.nome },
       { header: "Sigla", value: (r) => r.sigla ?? "" },
       { header: "Unidade", value: (r) => r.unidade_nome ?? "" },
@@ -60,6 +58,26 @@ function SetoresGerencial() {
       { header: "Coordenador", value: (r) => r.responsavel_nome ?? "" },
       { header: "Profissionais", value: (r) => r.qtd_profissionais },
     ]);
+  }
+
+  async function exportXlsx() {
+    if (!guardExportacao()) return;
+    setExportandoXlsx(true);
+    try {
+      const { downloadXlsx } = await import("@/lib/xlsx-export");
+      downloadXlsx(`setores-${preset}-${contexto.arquivoContexto}`, rows, [
+      { header: "Setor", value: (r) => r.nome },
+      { header: "Sigla", value: (r) => r.sigla ?? "" },
+      { header: "Unidade", value: (r) => r.unidade_nome ?? "" },
+      { header: "Status", value: (r) => r.status },
+      { header: "Coordenador", value: (r) => r.responsavel_nome ?? "" },
+      { header: "Profissionais", value: (r) => r.qtd_profissionais },
+      ], { sheetName: "Setores", titulo: `Setores · ${contexto.unidadeLabel} · ${contexto.competenciaFiltroLabel}` });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o XLSX.");
+    } finally {
+      setExportandoXlsx(false);
+    }
   }
 
   function relatorioAbnt() {
@@ -75,7 +93,8 @@ function SetoresGerencial() {
       orientacao: "landscape" as const,
       filtros: [
         { label: "Visão", valor: PRESETS.find((p) => p.value === preset)?.label ?? "—" },
-        { label: "Unidade", valor: unidades.data?.find((u) => u.id === unidadeId)?.nome ?? "Todas" },
+        { label: "Unidade", valor: contexto.unidadeLabel },
+        { label: "Competência de frequência (referência)", valor: contexto.competenciaLabel },
       ],
       kpis: [
         { label: "Setores listados", valor: rows.length },
@@ -121,6 +140,7 @@ function SetoresGerencial() {
   return (
     <div className="space-y-4">
       <IntelligencePanel foco="setores" titulo="Setores" />
+      <QueryFeedback error={isError} onRetry={() => refetch()} label="setores" />
       <Tabs value={preset} onValueChange={(v) => setPreset(v as SetorPreset)}>
         <TabsList className="flex h-auto flex-wrap gap-1">
           {PRESETS.map((p) => (
@@ -134,31 +154,19 @@ function SetoresGerencial() {
       <FilterBar
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !rows.length} title={tituloSemPermissao}>
               <Download className="mr-1 h-4 w-4" /> CSV
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void exportXlsx()} disabled={!canExport || !rows.length || exportandoXlsx} title={tituloSemPermissao}>
+              <Download className="mr-1 h-4 w-4" /> {exportandoXlsx ? "Gerando XLSX…" : "XLSX"}
             </Button>
             <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!rows.length} />
           </div>
         }
       >
-        <FilterBar.Field label="Unidade">
-          <Select
-            value={unidadeId || "__all__"}
-            onValueChange={(v) => setUnidadeId(v === "__all__" ? "" : v)}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Todas" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">Todas as unidades</SelectItem>
-              {(unidades.data ?? []).map((u) => (
-                <SelectItem key={u.id} value={u.id}>
-                  {u.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </FilterBar.Field>
+        <p className="text-sm text-muted-foreground">
+          Unidade do relatório: {contexto.unidadeLabel}
+        </p>
       </FilterBar>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -178,14 +186,16 @@ function SetoresGerencial() {
             </tr>
           </thead>
           <tbody>
-            {isLoading && (
-              <tr>
-                <td colSpan={5} className="p-4 text-center text-muted-foreground">
-                  Carregando…
-                </td>
-              </tr>
-            )}
-            {!isLoading && rows.length === 0 && (
+            {isLoading && Array.from({ length: 5 }, (_, row) => (
+                  <tr key={`loading-${row}`} className="border-t">
+                    {Array.from({ length: 5 }, (_, column) => (
+                      <td key={column} className="p-2">
+                        <Skeleton className="h-4 w-full max-w-[180px]" />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+            {!isLoading && !isError && rows.length === 0 && (
               <tr>
                 <td colSpan={5}>
                   <EmptyState title="Nenhum setor encontrado" description="Ajuste os filtros." />

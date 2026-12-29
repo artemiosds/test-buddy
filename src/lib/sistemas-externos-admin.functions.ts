@@ -58,6 +58,40 @@ export async function verificarPermissaoMaster(userId: string, userEmail?: strin
   };
 }
 
+/**
+ * P0 28/12/2026: verifica permissão nomeada (perfil_permissoes) no servidor.
+ * Master continua valendo; configuracao.visualizar não é usada aqui porque
+ * inclui o perfil CONSULTA.
+ */
+export async function verificarPermissaoConfiguracao(
+  userId: string,
+  userEmail: string | undefined,
+  codigos: string[],
+): Promise<boolean> {
+  const auth = await verificarPermissaoMaster(userId, userEmail);
+  if (auth.isMaster) return true;
+  const { data: usuario } = await supabaseAdmin
+    .from("usuarios")
+    .select("perfil_id")
+    .eq("id", userId)
+    .maybeSingle();
+  if (!usuario?.perfil_id) return false;
+  const { data: vinculos } = await supabaseAdmin
+    .from("perfil_permissoes")
+    .select("permissao:permissao_id ( codigo )")
+    .eq("perfil_id", usuario.perfil_id);
+  const codigosDoPerfil = new Set(
+    (vinculos ?? []).map((v: any) => v.permissao?.codigo).filter(Boolean),
+  );
+  return codigos.some((c) => codigosDoPerfil.has(c));
+}
+
+/** Remove segredo de qualquer retorno ao navegador. */
+function semSegredo<T extends Record<string, unknown>>(linha: T): Omit<T, "private_key" | "nonce"> {
+  const { private_key: _pk, nonce: _nonce, ...resto } = linha as any;
+  return resto;
+}
+
 const sistemaSchema = z.object({
   id: z.string().uuid().optional(),
   nome: z.string().min(3, "Nome deve ter pelo menos 3 caracteres"),
@@ -97,7 +131,7 @@ export const listarSistemas = createServerFn({ method: "GET" })
       .order("ordem", { ascending: true });
 
     if (error) throw new Response(error.message, { status: 500 });
-    return data;
+    return (data ?? []).map((linha: any) => semSegredo(linha));
   });
 
 export const criarSistema = createServerFn({ method: "POST" })
@@ -114,7 +148,7 @@ export const criarSistema = createServerFn({ method: "POST" })
       .single();
 
     if (error) throw new Response(error.message, { status: 500 });
-    return novo;
+    return semSegredo(novo as any);
   });
 
 export const editarSistema = createServerFn({ method: "POST" })
@@ -124,15 +158,21 @@ export const editarSistema = createServerFn({ method: "POST" })
     const auth = await verificarPermissaoMaster(context.userId, context.claims?.email);
     if (!auth.isMaster) throw new Response("Apenas usuários MASTER podem editar sistemas.", { status: 403 });
 
+    // Segredo em branco na tela = manter o atual (nunca apagar por edição).
+    const updates: Record<string, unknown> = { ...(data.updates as any) };
+    if (!updates.private_key) delete updates.private_key;
+    if (!updates.public_key) delete updates.public_key;
+    if (!updates.nonce) delete updates.nonce;
+
     const { data: atualizado, error } = await supabaseAdmin
       .from("sistemas_externos")
-      .update(data.updates as any)
+      .update(updates as any)
       .eq("id", data.id)
       .select()
       .single();
 
     if (error) throw new Response(error.message, { status: 500 });
-    return atualizado;
+    return semSegredo(atualizado as any);
   });
 
 export const removerSistema = createServerFn({ method: "POST" })
@@ -162,5 +202,5 @@ export const duplicarSistema = createServerFn({ method: "POST" })
 
     const { data: novo, error } = await supabaseAdmin.from("sistemas_externos").insert(copyData as any).select().single();
     if (error) throw new Response(error.message, { status: 500 });
-    return novo;
+    return semSegredo(novo as any);
   });

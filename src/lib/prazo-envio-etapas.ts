@@ -48,3 +48,29 @@ export function mensagemEtapa(etapa: EtapaPrazo, comp: string, prazoFmt: string)
       };
   }
 }
+
+export type FaixaContagemPrazo = "sem_prazo" | "vencido" | "critico" | "atencao" | "proximo" | "regular";
+export type ResumoContagemPrazo = { faixa: FaixaContagemPrazo; texto: string; etapa: EtapaPrazo | null };
+
+/** Contagem regressiva até 23:59:59 de Brasília, sem alterar a regra de bloqueio. */
+export function resumirContagemPrazo(prazoEnvio?: string | null, agora: Date = new Date()): ResumoContagemPrazo {
+  if (!prazoEnvio) return { faixa: "sem_prazo", texto: "Prazo não definido", etapa: null };
+  const data = String(prazoEnvio).slice(0, 10);
+  const corte = corteDoPrazo(data).getTime();
+  if (!Number.isFinite(corte)) return { faixa: "sem_prazo", texto: "Prazo inválido", etapa: null };
+  const restante = corte - agora.getTime();
+  const HORA = 60 * 60 * 1000;
+  const DIA = 24 * HORA;
+  const formatar = (ms: number) => {
+    const dias = Math.floor(ms / DIA);
+    const horas = Math.floor((ms % DIA) / HORA);
+    const minutos = Math.floor((ms % HORA) / 60_000);
+    if (dias > 0) return `${dias}d ${horas}h`;
+    if (horas > 0) return `${horas}h ${minutos}min`;
+    return `${Math.max(1, minutos)}min`;
+  };
+  if (restante <= 0) return { faixa: "vencido", texto: `Prazo vencido há ${formatar(Math.abs(restante))}`, etapa: "vencido" };
+  const etapa = etapaDoPrazo(data, agora);
+  const faixa: FaixaContagemPrazo = restante <= HORA ? "critico" : restante <= 24 * HORA ? "atencao" : restante <= 72 * HORA ? "proximo" : "regular";
+  return { faixa, texto: `Encerra em ${formatar(restante)}`, etapa };
+}

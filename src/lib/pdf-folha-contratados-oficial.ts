@@ -1,3 +1,4 @@
+import { frequencyPrintAutoFit, frequencyPrintLayout } from "@/lib/frequency-print-layout";
 import { lotacaoDoItem } from "@/lib/lotacao-formatador";
 /**
  * Gerador de PDF "Folha de Frequência — Contratados/Prestadores".
@@ -21,6 +22,7 @@ export type PdfContratadosInput = {
   emitidoPor: string;
   secretariaId?: string | null;
   unidadeId?: string | null;
+  compacto?: boolean;
 };
 
 const MARGEM = 10;
@@ -382,18 +384,22 @@ export async function gerarFolhaContratadosOficial(input: PdfContratadosInput): 
     ];
   });
 
+  const hasSignatures = assinaturas.some(a => a.escopo !== "ausente" && (!!a.imageData || !!a.titular_nome));
+  const layout = frequencyPrintLayout(!!input.compacto, hasSignatures);
+  const autoFit = input.compacto ? frequencyPrintAutoFit(input.itens.length) : null;
+  const usarAjusteDenso = !!autoFit?.eligible;
   autoTable(doc, {
     head,
     body,
     startY: 44,
     tableWidth: "auto",
     // Faixa compacta: tabela até 145 mm, assinaturas até 177 mm e validação abaixo.
-    margin: { left: 10, right: 10, top: 44, bottom: 65 },
+    margin: { left: 10, right: 10, top: 44, bottom: layout.contratadosBottom },
     rowPageBreak: "avoid",
     styles: {
-      fontSize: 7.5,
+      fontSize: usarAjusteDenso ? autoFit!.contratadosFont : layout.contratadosFont,
       textColor: [0, 0, 0],
-      cellPadding: 1.2,
+      cellPadding: usarAjusteDenso ? autoFit!.contratadosPadding : layout.contratadosPadding,
       lineColor: [0, 0, 0],
       lineWidth: 0.2,
       overflow: "linebreak",
@@ -435,14 +441,21 @@ export async function gerarFolhaContratadosOficial(input: PdfContratadosInput): 
       doc.setFontSize(7);
       doc.setTextColor(90, 90, 90);
       
-      const pageNum = data.pageNumber;
-      const pageTotal = doc.getNumberOfPages();
+
       
       // Rodapé da página (não confundir com bloco de assinaturas)
       doc.text(`Emissão: ${emissao} | Emitido por: ${input.emitidoPor}`, MARGEM_PDF, pageH - 5);
-      doc.text(`Página ${pageNum} de ${pageTotal}`, pageW / 2, pageH - 5, { align: "center" });
+
     },
   });
+
+  for (let page = 1; page <= doc.getNumberOfPages(); page++) {
+    doc.setPage(page);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(90, 90, 90);
+    doc.text(`Página ${page} de ${doc.getNumberOfPages()}`, pageW / 2, pageH - 5, { align: "center" });
+  }
 
   // Assinaturas compactas em todas as páginas; validação eletrônica só na última.
   const assinaturaBaseY: number | undefined =

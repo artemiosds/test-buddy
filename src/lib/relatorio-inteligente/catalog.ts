@@ -4,7 +4,7 @@
  * (sem novas queries) e do fetch opcional de profissionais.
  * Adicionar bloco = adicionar item aqui, sem tocar no wizard.
  */
-import type { BlockDef, Row } from "./tipos";
+import type { BlockConfig, BlockDef, Row } from "./tipos";
 
 const num = (n: number | null | undefined): number => (typeof n === "number" ? n : 0);
 
@@ -447,6 +447,138 @@ export function findBlock(id: string): BlockDef | undefined {
 export function defaultFields(b: BlockDef): string[] {
   const d = b.fields.filter((f) => f.default).map((f) => f.id);
   return d.length ? d : b.fields.map((f) => f.id);
+}
+
+/* ===== Permissão salarial: catálogo e blocos permitidos ===== */
+
+/** Bloco que só existe para quem tem permissão salarial. */
+export const BLOCO_DADOS_SALARIAIS_ID = "dados_salariais";
+
+/** Campos de valor salarial (em qualquer bloco). */
+export const CAMPOS_SALARIAIS: ReadonlySet<string> = new Set([
+  "salario_base",
+  "salario_bruto",
+  "salario_liquido",
+  "horas_extras",
+  "he_50_valor",
+  "he_100_valor",
+  "adicional_noturno",
+  "plantoes_valor",
+  "sobreaviso_valor",
+  "gratificacao_incentivo",
+  "vencimento_liquido",
+]);
+
+/**
+ * Campo que exige permissão salarial: qualquer valor salarial e o CPF.
+ * Sem a permissão esses campos não são selecionáveis, não entram em modelo
+ * carregado/importado e nem são buscados no banco (select mínimo do hook).
+ * Com a permissão, o CPF ainda sai mascarado conforme a matriz LGPD,
+ * salvo nível completo (MASTER ou `relatorio.dados_sensiveis`).
+ */
+export function campoExigePermissaoSalarial(fieldId: string): boolean {
+  return fieldId === "cpf" || CAMPOS_SALARIAIS.has(fieldId);
+}
+
+/**
+ * Catálogo que o usuário pode montar: sem permissão salarial, o bloco
+ * Dados Salariais some e os campos salariais/CPF saem dos demais blocos
+ * (ex.: Cadastro Geral). Com a permissão, o catálogo é o de sempre.
+ */
+export function catalogoPermitido(podeSalarial: boolean): BlockDef[] {
+  if (podeSalarial) return CATALOG;
+  return CATALOG.filter((b) => b.id !== BLOCO_DADOS_SALARIAIS_ID).map((b) => ({
+    ...b,
+    fields: b.fields.filter((f) => !campoExigePermissaoSalarial(f.id)),
+  }));
+}
+
+export function findBlockPermitido(
+  id: string,
+  podeSalarial: boolean,
+): BlockDef | undefined {
+  return catalogoPermitido(podeSalarial).find((b) => b.id === id);
+}
+
+/**
+ * Revalida uma configuração de blocos (modelo salvo, modelo JSON importado,
+ * preset ou estado da tela) contra o catálogo permitido:
+ * - bloco desconhecido ou bloco salarial sem permissão: removido;
+ * - campo desconhecido ou campo salarial/CPF sem permissão: removido;
+ * - ordenação, agrupamento e gráfico que apontam para campo removido:
+ *   descartados (gráfico) ou limpos (ordenação/agrupamento).
+ * Devolve também os rótulos do que foi removido, para avisar o usuário.
+ * Bloco que ficou sem nenhum campo selecionado é mantido (o usuário pode
+ * voltar à Etapa 2 e escolher campos permitidos).
+ */
+export function sanitizarBlocks(
+  blocks: readonly BlockConfig[],
+  podeSalarial: boolean,
+): { blocks: BlockConfig[]; removidos: string[] } {
+  const removidos: string[] = [];
+  const vistos = new Set<string>();
+  const resultado: BlockConfig[] = [];
+
+  for (const cfg of blocks ?? []) {
+    const bloco = findBlock(cfg?.blockId);
+    if (!bloco) {
+      if (cfg?.blockId) removidos.push(`bloco desconhecido (${cfg.blockId})`);
+      continue;
+    }
+    if (vistos.has(bloco.id)) continue;
+    vistos.add(bloco.id);
+    if (!podeSalarial && bloco.id === BLOCO_DADOS_SALARIAIS_ID) {
+      removidos.push(`bloco ${bloco.label}`);
+      continue;
+    }
+
+    const permitidos = new Map(
+      bloco.fields
+        .filter((f) => podeSalarial || !campoExigePermissaoSalarial(f.id))
+        .map((f) => [f.id, f]),
+    );
+    const fields: string[] = [];
+    for (const fieldId of cfg.fields ?? []) {
+      if (!permitidos.has(fieldId)) {
+        const rotulo = bloco.fields.find((f) => f.id === fieldId)?.label ?? fieldId;
+        removidos.push(`campo ${rotulo} (${bloco.label})`);
+        continue;
+      }
+      if (!fields.includes(fieldId)) fields.push(fieldId);
+    }
+
+    const sort =
+      cfg.sort && fields.includes(cfg.sort.fieldId) ? cfg.sort : null;
+    if (cfg.sort && !sort) {
+      const rotulo =
+        bloco.fields.find((f) => f.id === cfg.sort!.fieldId)?.label ??
+        cfg.sort.fieldId;
+      removidos.push(`ordenação por ${rotulo} (${bloco.label})`);
+    }
+
+    const groupBy = (cfg.groupBy ?? []).filter((g) => fields.includes(g));
+    if (groupBy.length !== (cfg.groupBy ?? []).length) {
+      removidos.push(`agrupamento sem campo permitido (${bloco.label})`);
+    }
+
+    const charts = (cfg.charts ?? []).filter(
+      (c) => fields.includes(c.xField) && fields.includes(c.yField),
+    );
+    if (charts.length !== (cfg.charts ?? []).length) {
+      removidos.push(`gráfico sem campo permitido (${bloco.label})`);
+    }
+
+    resultado.push({
+      ...cfg,
+      blockId: bloco.id,
+      fields,
+      sort,
+      groupBy: groupBy.length ? groupBy : undefined,
+      charts: charts.length ? charts : undefined,
+    });
+  }
+
+  return { blocks: resultado, removidos };
 }
 
 /** Presets por tipo de relatório. */

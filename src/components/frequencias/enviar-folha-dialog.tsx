@@ -16,6 +16,7 @@ import { obterSubmissaoFolha } from "@/lib/folha-submissao.functions";
 import { descartarAnexosPendentes } from "@/lib/frequencias.functions";
 import { toast } from "sonner";
 import { auditarPreEnvioFolha } from "@/lib/auditoria-inteligente-folhas";
+import type { LinhaConferenciaPreEnvio } from "@/lib/frequencia-pre-envio";
 
 /**
  * Confirmação do envio da folha para aprovação, com o bloco opcional de
@@ -54,7 +55,13 @@ export function EnviarFolhaDialog({
   enviando,
   onConfirm,
   profissionaisSemDias = [],
+  linhasConferencia,
   setoresEnvio,
+  isRetificacao = false,
+  retificacaoProgresso,
+  unidadeNome,
+  competenciaLabel,
+  setorNome,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -66,7 +73,13 @@ export function EnviarFolhaDialog({
   enviando?: boolean;
   onConfirm: () => void;
   profissionaisSemDias?: ProfissionalSemDias[];
+  linhasConferencia?: LinhaConferenciaPreEnvio[];
   setoresEnvio?: SetorEnvioResumo[];
+  isRetificacao?: boolean;
+  retificacaoProgresso?: { total: number; revisadas: number; pendentes: number };
+  unidadeNome?: string;
+  competenciaLabel?: string;
+  setorNome?: string | null;
 }) {
   const obter = useServerFn(obterSubmissaoFolha);
   const descartar = useServerFn(descartarAnexosPendentes);
@@ -75,7 +88,8 @@ export function EnviarFolhaDialog({
   const [descartando, setDescartando] = useState(false);
   const temProfissionaisSemDias = profissionaisSemDias.length > 0;
   // Conferência puramente informativa: não altera onConfirm ou validações.
-  const achados = auditarPreEnvioFolha({ profissionaisSemDias, setoresEnvio });
+  const achados = auditarPreEnvioFolha({ profissionaisSemDias, setoresEnvio, linhasConferencia, folha });
+  const temAlertaConfirmavel = achados.some((achado) => achado.severidade === "aviso");
   const setoresJaEnviados = (setoresEnvio ?? []).filter((setor) => setor.jaEnviado).length;
   const temEnvioParcialSetorial =
     (setoresEnvio?.length ?? 0) > 0 &&
@@ -120,20 +134,40 @@ export function EnviarFolhaDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => void fechar(v)}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Enviar folha para aprovação</DialogTitle>
-          <DialogDescription>
-            Anexe, se quiser, os documentos que justificam os lançamentos desta folha (escala de
-            plantão, plantões extras, atestados, memorandos). O envio funciona normalmente mesmo sem
-            anexos. Se você cancelar, os arquivos enviados agora serão descartados.
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto rounded-2xl p-4 sm:p-6">
+        <DialogHeader className="space-y-2 pr-7">
+          <DialogTitle className="text-base font-semibold tracking-tight sm:text-lg">
+            {isRetificacao ? "Confirmar retificação e reenvio" : "Enviar folha para aprovação"}
+          </DialogTitle>
+          <DialogDescription className="text-sm leading-relaxed">
+            {isRetificacao
+              ? "As correções serão encaminhadas para nova análise. As linhas já validadas permanecem preservadas; somente folhas e linhas autorizadas para retificação seguem no reenvio. O envio aguarda a confirmação do autosave no servidor."
+              : "Anexe, se quiser, os documentos que justificam os lançamentos desta folha (escala de plantão, plantões extras, atestados, memorandos). O envio funciona normalmente mesmo sem anexos."}
+            {" "}Se você cancelar, os arquivos enviados agora serão descartados.
           </DialogDescription>
         </DialogHeader>
-
-        <section className="rounded-lg border bg-muted/30 p-3 text-sm" aria-label="Auditoria de pré-envio">
-          <p className="font-semibold">Conferência inteligente antes do envio</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Os itens abaixo são informativos. A conferência não modifica a folha nem bloqueia o envio.
+        <section className="grid grid-cols-2 gap-2 rounded-xl border border-border/70 bg-muted/25 p-3 text-sm" aria-label="Contexto da folha a ser enviada">
+          <div className="col-span-2 min-w-0">
+            <p className="text-[11px] text-muted-foreground">Unidade</p>
+            <p className="truncate font-semibold" title={unidadeNome ?? ""}>{unidadeNome || "Unidade não identificada"}</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-muted-foreground">Competência</p>
+            <p className="font-semibold tabular-nums">{competenciaLabel || "—"}</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-muted-foreground">Folha / vínculo</p>
+            <p className="font-semibold capitalize">{folha}</p>
+          </div>
+          <div className="col-span-2">
+            <p className="text-[11px] text-muted-foreground">Setor</p>
+            <p className="font-semibold">{setorNome || "Todos os setores"}</p>
+          </div>
+        </section>
+        <section className="space-y-2 rounded-xl border border-border/70 bg-muted/25 p-4 text-sm" aria-label="Auditoria de pré-envio">
+          <p className="font-semibold tracking-tight text-foreground">Conferência inteligente antes do envio</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Os itens abaixo são alertas de conferência: você pode revisar a folha ou confirmar o envio mesmo assim. A conferência não modifica a folha nem bloqueia o envio.
           </p>
           {achados.length === 0 ? (
             <p className="mt-2 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
@@ -143,18 +177,51 @@ export function EnviarFolhaDialog({
             <ul className="mt-2 space-y-1 text-xs">
               {achados.map(achado => (
                 <li key={achado.codigo} className="flex items-start gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span><strong>{achado.quantidade} — {achado.titulo}.</strong> {achado.detalhe}</span>
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <div className="min-w-0 flex-1">
+                    <span><strong>{achado.quantidade} — {achado.titulo}.</strong> {achado.detalhe}</span>
+                    {achado.profissionais && achado.profissionais.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer select-none font-medium text-amber-800 hover:text-amber-950 dark:text-amber-200 dark:hover:text-amber-50">
+                          Conferir profissionais ({achado.profissionais.length})
+                        </summary>
+                        <ul className="mt-1 max-h-36 space-y-1 overflow-y-auto pr-1">
+                          {achado.profissionais.map((profissional, index) => (
+                            <li key={profissional.id ?? `${profissional.nome}-${index}`} className="rounded-md bg-amber-100 px-2 py-1.5 dark:bg-black/20">
+                              <p className="font-medium">{profissional.nome}</p>
+                              <p className="mt-0.5 text-muted-foreground">{profissional.detalhe}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </section>
 
+        {isRetificacao && retificacaoProgresso && retificacaoProgresso.total > 0 && retificacaoProgresso.pendentes > 0 && (
+          <section role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-4 text-amber-950 dark:text-amber-100">
+            <p className="text-sm font-semibold">
+              Atenção: ainda restam {retificacaoProgresso.pendentes} {retificacaoProgresso.pendentes === 1 ? "profissional com apontamento" : "profissionais com apontamento"} sem alteração confirmada nesta sessão.
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+              {retificacaoProgresso.revisadas} de {retificacaoProgresso.total} pendências revisadas. Confira as linhas restantes ou confirme o reenvio mesmo assim.
+            </p>
+          </section>
+        )}
+        {isRetificacao && retificacaoProgresso && retificacaoProgresso.total > 0 && retificacaoProgresso.pendentes === 0 && (
+          <p role="status" className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-3 text-sm text-emerald-800 dark:text-emerald-200">
+            Todas as {retificacaoProgresso.total} pendências foram revisadas e tiveram o salvamento confirmado nesta sessão.
+          </p>
+        )}
+
         {temProfissionaisSemDias && (
           <section
             role="status"
-            className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200"
+            className="rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-4 text-amber-950 dark:text-amber-100"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -194,7 +261,7 @@ export function EnviarFolhaDialog({
         )}
 
         {temEnvioParcialSetorial && (
-          <section className="rounded-lg border border-sky-500/30 bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-500/10 dark:text-sky-100">
+          <section className="rounded-xl border border-sky-500/25 bg-sky-500/[0.07] p-4 text-sm text-sky-950 dark:text-sky-100">
             <p className="font-semibold">
               Resumo dos setores: {setoresJaEnviados} de {setoresEnvio?.length} já enviados.
             </p>
@@ -221,9 +288,9 @@ export function EnviarFolhaDialog({
           </section>
         )}
 
-        <div className="max-h-[50vh] overflow-y-auto pr-1">
+        <div className="max-h-[46vh] overflow-y-auto rounded-xl border border-border/60 bg-card p-3 pr-2">
           {isFetching && !submissaoId ? (
-            <div className="flex items-center gap-2 p-3 text-xs text-slate-500">
+            <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Preparando anexos…
             </div>
           ) : (
@@ -246,14 +313,14 @@ export function EnviarFolhaDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 border-t border-border/60 pt-3 sm:gap-2 [&>button]:h-10 [&>button]:rounded-lg">
           <Button
             variant="outline"
-            onClick={() => void fechar(false, temProfissionaisSemDias)}
+            onClick={() => void fechar(false, temProfissionaisSemDias || temAlertaConfirmavel)}
             disabled={enviando || descartando}
           >
             {descartando ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-            {temProfissionaisSemDias ? "Revisar folha" : "Cancelar"}
+            {temProfissionaisSemDias || temAlertaConfirmavel ? "Revisar folha" : "Cancelar"}
           </Button>
           <Button
             onClick={() => {
@@ -272,11 +339,15 @@ export function EnviarFolhaDialog({
             ) : (
               <Send className="mr-1.5 h-4 w-4" />
             )}
-            {temEnvioParcialSetorial
-              ? "Enviar setores pendentes"
-              : temProfissionaisSemDias
-                ? "Confirmar envio mesmo assim"
-                : "Confirmar envio"}
+            {isRetificacao
+              ? retificacaoProgresso && retificacaoProgresso.pendentes > 0
+                ? "Reenviar mesmo assim"
+                : "Confirmar retificação e reenviar"
+              : temEnvioParcialSetorial
+                ? "Enviar setores pendentes"
+                : temProfissionaisSemDias || temAlertaConfirmavel
+                  ? "Confirmar envio mesmo assim"
+                  : "Confirmar envio"}
           </Button>
         </DialogFooter>
       </DialogContent>

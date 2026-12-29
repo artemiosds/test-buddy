@@ -75,6 +75,7 @@ export function exportarGeralCargosXlsx(
   opts: {
     modo: ModoGeralCargos;
     competencia: string;
+    unidade?: string;
     agrupamento: string;
     /** Rótulo do agrupamento aplicado às funções (categoria consolidada / função exata). */
     agrupamentoFuncoes?: string;
@@ -88,7 +89,7 @@ export function exportarGeralCargosXlsx(
   aba(
     wb,
     "Resumo",
-    `Geral Cargos — ${modoLabel} · ${opts.competencia}`,
+    `Geral Cargos — ${modoLabel} · ${opts.competencia} · ${opts.unidade ?? "Todas as unidades permitidas"}`,
     ["Indicador", "Quantidade"],
     [
       ["Total de cadastros", dados.total],

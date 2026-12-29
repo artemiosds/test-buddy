@@ -84,8 +84,7 @@ export function AuditSSOView() {
     if (!logs) return [];
     return logs.filter(log => 
       log.usuario.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.sistemaDestino.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.cpf.includes(searchTerm)
+      log.sistemaDestino.toLowerCase().includes(searchTerm.toLowerCase())
     );
   }, [logs, searchTerm]);
 
@@ -222,7 +221,6 @@ export function AuditSSOView() {
                       <TableCell>
                         <div className="flex flex-col">
                           <span className="font-medium">{log.usuario}</span>
-                          <span className="text-[10px] text-muted-foreground">CPF: {log.cpf}</span>
                         </div>
                       </TableCell>
                       <TableCell>

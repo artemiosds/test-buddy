@@ -1,8 +1,6 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useCurrentUser } from "@/hooks/use-permissions";
 import {
   Building2,
   ChevronDown,
@@ -14,44 +12,33 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { FilterBar } from "@/components/shared/FilterBar";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { DetailSkeleton } from "@/components/shared/Skeletons";
+import { toast } from "sonner";
 import { downloadCsv } from "@/lib/csv-export";
 import { getOrganograma, type OrgUnidade } from "@/lib/relatorios-gerenciais";
-import { useUnidadesLookup } from "@/hooks/use-lookups";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
+import { useExportacaoRelatorio } from "@/hooks/use-exportacao-relatorio";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/estrutura")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/estrutura")({ 
   component: EstruturaOrganizacional,
 });
 
 function EstruturaOrganizacional() {
-  const { data: user } = useCurrentUser();
-  const isMaster = !!user?.is_master;
-  const [unidadeId, setUnidadeId] = useState<string>("");
+  const contexto = useRelatoriosGerenciaisContexto();
+  const { canExport, tituloSemPermissao, guardExportacao } = useExportacaoRelatorio();
   const [q, setQ] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const unidades = useUnidadesLookup();
+  const [exportandoXlsx, setExportandoXlsx] = useState(false);
 
-  // Trava a unidade se não for master
-  useMemo(() => {
-    if (!isMaster && Array.isArray(user?.unidades) && user.unidades.length > 0 && !unidadeId) {
-      setUnidadeId(user.unidades[0]);
-    }
-  }, [isMaster, user, unidadeId]);
-
-  const { data = [], isLoading } = useQuery({
-    queryKey: ["rel-ger", "organograma", unidadeId || null],
-    queryFn: () => getOrganograma(unidadeId || null),
+  const { data = [], isLoading, isError, refetch } = useQuery({
+    queryKey: ["rel-ger", "organograma", contexto.unidadeId],
+    queryFn: () => getOrganograma(contexto.unidadeId),
     staleTime: 60_000,
   });
 
@@ -150,7 +137,8 @@ function EstruturaOrganizacional() {
   }
 
   function exportCsv() {
-    downloadCsv("estrutura-organizacional.csv", achatar(), [
+    if (!guardExportacao()) return;
+    downloadCsv(`estrutura-organizacional-${contexto.arquivoContexto}`, achatar(), [
       { header: "Unidade", value: (r) => r.unidade },
       { header: "Diretor", value: (r) => r.diretor },
       { header: "Setor", value: (r) => r.setor },
@@ -162,17 +150,40 @@ function EstruturaOrganizacional() {
     ]);
   }
 
+  async function exportXlsx() {
+    if (!guardExportacao()) return;
+    setExportandoXlsx(true);
+    try {
+      const { downloadXlsx } = await import("@/lib/xlsx-export");
+      downloadXlsx(`estrutura-organizacional-${contexto.arquivoContexto}`, achatar(), [
+      { header: "Unidade", value: (r) => r.unidade },
+      { header: "Diretor", value: (r) => r.diretor },
+      { header: "Setor", value: (r) => r.setor },
+      { header: "Coordenador", value: (r) => r.coordenador },
+      { header: "Profissional", value: (r) => r.nome },
+      { header: "Cargo", value: (r) => r.cargo },
+      { header: "Função", value: (r) => r.funcao },
+      { header: "Status", value: (r) => r.status },
+      ], { sheetName: "Estrutura", titulo: `Estrutura organizacional · ${contexto.unidadeLabel} · ${contexto.competenciaFiltroLabel}` });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao gerar o XLSX.");
+    } finally {
+      setExportandoXlsx(false);
+    }
+  }
+
   function relatorioAbnt() {
     const linhas = achatar();
     const porUnidade = new Map<string, number>();
     for (const r of linhas) porUnidade.set(r.unidade, (porUnidade.get(r.unidade) ?? 0) + 1);
     return {
-      arquivo: "relatorio-estrutura-organizacional",
+      arquivo: `relatorio-estrutura-organizacional-${contexto.arquivoContexto}`,
       titulo: "Relatório de Estrutura Organizacional",
-      subtitulo: "Organograma funcional: unidade → setor → profissional",
+      subtitulo: `Organograma funcional: unidade → setor → profissional · ${contexto.unidadeLabel}`,
       orientacao: "landscape" as const,
       filtros: [
-        { label: "Unidade", valor: unidades.data?.find((u) => u.id === unidadeId)?.nome ?? "Todas" },
+        { label: "Unidade", valor: contexto.unidadeLabel },
+        { label: "Competência de frequência (referência)", valor: contexto.competenciaLabel },
         { label: "Busca", valor: q || "todos" },
       ],
       kpis: [
@@ -210,6 +221,7 @@ function EstruturaOrganizacional() {
   return (
     <div className="space-y-4">
       <IntelligencePanel foco="estrutura" titulo="Estrutura Organizacional" />
+      <QueryFeedback error={isError} onRetry={() => refetch()} label="a estrutura organizacional" />
       <FilterBar
         actions={
           <div className="flex flex-wrap gap-2">
@@ -219,33 +231,16 @@ function EstruturaOrganizacional() {
             <Button size="sm" variant="ghost" onClick={collapseAll}>
               Recolher
             </Button>
-            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!filtered.length}>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={!canExport || !filtered.length} title={tituloSemPermissao}>
               <Download className="mr-1 h-4 w-4" /> CSV
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void exportXlsx()} disabled={!canExport || !filtered.length || exportandoXlsx} title={tituloSemPermissao}>
+              <Download className="mr-1 h-4 w-4" /> {exportandoXlsx ? "Gerando XLSX…" : "XLSX"}
             </Button>
             <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!filtered.length} />
           </div>
         }
       >
-        <FilterBar.Field label="Unidade">
-          <Select
-            value={unidadeId || "__all__"}
-            onValueChange={(v) => setUnidadeId(v === "__all__" ? "" : v)}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Todas" />
-            </SelectTrigger>
-            <SelectContent>
-              {isMaster && <SelectItem value="__all__">Todas as unidades</SelectItem>}
-              {(unidades.data ?? [])
-                .filter(u => isMaster || (Array.isArray(user?.unidades) && user.unidades.includes(u.id)))
-                .map((u) => (
-                <SelectItem key={u.id} value={u.id}>
-                  {u.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </FilterBar.Field>
         <FilterBar.Field label="Buscar (unidade, setor, profissional)">
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nome..." />
         </FilterBar.Field>
@@ -257,12 +252,8 @@ function EstruturaOrganizacional() {
         <KpiCard label="Profissionais" value={totals.profissionais} />
       </div>
 
-      {isLoading && (
-        <div className="rounded-md border bg-card p-4 text-sm text-muted-foreground">
-          Carregando organograma…
-        </div>
-      )}
-      {!isLoading && filtered.length === 0 && (
+      {isLoading && <DetailSkeleton blocks={2} />}
+      {!isLoading && !isError && filtered.length === 0 && (
         <EmptyState title="Nenhuma unidade" description="Ajuste os filtros ou a busca." />
       )}
 

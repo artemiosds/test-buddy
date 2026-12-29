@@ -6,6 +6,7 @@ import { Activity, AlertTriangle, Coins, Database, Loader2, ThumbsUp } from "luc
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { KpiCard } from "@/components/shared/KpiCard";
 import { getHsmEstatisticas } from "@/lib/hsm-config.functions";
 import { agentePorSlug } from "@/lib/hsm/agentes";
 
@@ -37,27 +38,10 @@ function num(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function Kpi({
-  icone,
-  titulo,
-  valor,
-  detalhe,
-}: {
-  icone: React.ReactNode;
-  titulo: string;
-  valor: string;
-  detalhe?: string;
+function Kpi({ icone, titulo, valor, detalhe }: {
+  icone: React.ReactNode; titulo: string; valor: string; detalhe?: string;
 }) {
-  return (
-    <div className="rounded-lg border p-3">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {icone}
-        {titulo}
-      </div>
-      <p className="mt-1 text-xl font-semibold tabular-nums">{valor}</p>
-      {detalhe ? <p className="text-[11px] text-muted-foreground">{detalhe}</p> : null}
-    </div>
-  );
+  return <KpiCard label={titulo} value={valor} icon={icone} hint={detalhe} />;
 }
 
 /** Fase 7 — painel gerencial de uso do HSM Expert (somente perfil Master). */

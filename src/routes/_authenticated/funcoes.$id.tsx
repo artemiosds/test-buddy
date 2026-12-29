@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -27,7 +26,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 
-export const Route = createFileRoute("/_authenticated/funcoes/$id")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/funcoes/$id")({ 
   component: FuncaoPainel,
   
   notFoundComponent: () => <div className="p-6">Função não encontrada.</div>,
@@ -67,7 +66,7 @@ function FuncaoPainelContent() {
 
   const a = useAnalytics({ funcaoId: id });
   const equipe = a.equipeProfissionais.data ?? [];
-  const status = a.statusBreakdown.data ?? {};
+  const kpisSit = a.kpisSituacao.data;
   const vinc = a.vinculoBreakdown.data ?? { efetivos: 0, temporarios: 0, outros: 0 };
   const porUnidade = a.distribuicaoUnidade.data ?? [];
   const distribuicaoData = a.distribuicaoSetor.data;
@@ -166,23 +165,28 @@ function FuncaoPainelContent() {
         />
         <KpiCard
           label="Ativos"
-          value={(status.ativo ?? 0).toLocaleString("pt-BR")}
-          loading={a.statusBreakdown.isLoading}
+          value={kpisSit.ativos.toLocaleString("pt-BR")}
+          loading={a.kpisSituacao.isLoading}
+        />
+        <KpiCard
+          label="Disponível p/ Escala"
+          value={kpisSit.disponiveis.toLocaleString("pt-BR")}
+          loading={a.kpisSituacao.isLoading}
         />
         <KpiCard
           label="Afastados"
-          value={(status.afastado ?? 0).toLocaleString("pt-BR")}
-          loading={a.statusBreakdown.isLoading}
+          value={kpisSit.afastados.toLocaleString("pt-BR")}
+          loading={a.kpisSituacao.isLoading}
         />
         <KpiCard
-          label="Férias"
-          value={(status.ferias ?? 0).toLocaleString("pt-BR")}
-          loading={a.statusBreakdown.isLoading}
+          label="Férias / Licença-Prêmio"
+          value={kpisSit.feriasLicencaPremio.toLocaleString("pt-BR")}
+          loading={a.kpisSituacao.isLoading}
         />
         <KpiCard
           label="Licenças"
-          value={(status.licenca ?? 0).toLocaleString("pt-BR")}
-          loading={a.statusBreakdown.isLoading}
+          value={kpisSit.licencas.toLocaleString("pt-BR")}
+          loading={a.kpisSituacao.isLoading}
         />
         <KpiCard
           label="Unidades"

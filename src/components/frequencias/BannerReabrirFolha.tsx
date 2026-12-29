@@ -8,6 +8,7 @@ import { ReabrirFolhaDialog } from "@/components/aprovacoes/ReabrirFolhaDialog";
 /** Atalho no topo da folha aprovada para Master/Gestor reabrirem para retificação. */
 export function BannerReabrirFolha({
   visivel,
+  edicaoAdministrativa = false,
   frequenciaId,
   tipo,
   competenciaId,
@@ -15,6 +16,8 @@ export function BannerReabrirFolha({
   setorId,
 }: {
   visivel: boolean;
+  /** Texto apenas: o chamador já valida perfil, competência e permissão de edição. */
+  edicaoAdministrativa?: boolean;
   frequenciaId?: string | null;
   tipo: "efetivos" | "contratados";
   competenciaId?: string | null;
@@ -41,11 +44,21 @@ export function BannerReabrirFolha({
   if (!visivel || !id) return null;
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
-        <span className="flex items-center gap-2">
-          <Lock className="h-4 w-4" /> Folha aprovada — somente leitura.
-        </span>
-        <Button size="sm" onClick={() => setAberto(id)}>
+      <div className="flex flex-col gap-3 rounded-2xl border border-primary/25 bg-primary/[0.045] p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <Lock className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-semibold text-foreground">Folha aprovada</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {edicaoAdministrativa
+                ? "Edição administrativa autorizada. Reabra a folha para realizar uma retificação."
+                : "Esta folha está em modo somente leitura. A reabertura é necessária para retificar os dados."}
+            </p>
+          </div>
+        </div>
+        <Button size="sm" className="h-10 w-full shrink-0 rounded-xl sm:w-auto" onClick={() => setAberto(id)}>
           Reabrir folha aprovada
         </Button>
       </div>

@@ -91,6 +91,10 @@ const FiltroSchema = z.object({
   responsavel_id: z.string().uuid().nullish(),
   frequencia_id: z.string().uuid().nullish(),
   somente_atrasadas: z.boolean().nullish(),
+  /** Todos os status em aberto (mesma regra da contagem do cartão). */
+  somente_abertas: z.boolean().nullish(),
+  /** Prazo cadastrado vencendo nas próximas 72h (ainda não vencido). */
+  somente_vencendo: z.boolean().nullish(),
   q: z.string().nullish(),
   limit: z.number().int().positive().max(500).default(50),
   offset: z.number().int().min(0).default(0),
@@ -107,9 +111,19 @@ function aplicarFiltros(q: any, data: z.infer<typeof FiltroSchema>) {
   if (data.responsavel_id) q = q.eq("responsavel_id", data.responsavel_id);
   if (data.frequencia_id) q = q.eq("frequencia_id", data.frequencia_id);
   if (data.q) q = q.or(`titulo.ilike.%${data.q}%,numero.ilike.%${data.q}%`);
+  if (data.somente_abertas) {
+    q = q.in("status", [...PENDENCIA_STATUS_EM_ABERTO]);
+  }
   if (data.somente_atrasadas) {
     q = q
       .lt("prazo", new Date().toISOString())
+      .in("status", [...PENDENCIA_STATUS_EM_ABERTO]);
+  }
+  if (data.somente_vencendo) {
+    const agora = new Date();
+    q = q
+      .gte("prazo", agora.toISOString())
+      .lte("prazo", new Date(agora.getTime() + 72 * 3600_000).toISOString())
       .in("status", [...PENDENCIA_STATUS_EM_ABERTO]);
   }
   return q;
@@ -169,6 +183,68 @@ export const contarPendenciasAbertas = createServerFn({ method: "GET" })
       if (abertas.error) throw new Error(abertas.error.message);
       if (atrasadas.error) throw new Error(atrasadas.error.message);
       return { abertas: abertas.count ?? 0, atrasadas: atrasadas.count ?? 0 };
+    }),
+  );
+
+/**
+ * Dados do comparativo "mês corrente × mês anterior" da tela de Pendências
+ * (somente leitura). Mesmo escopo da lista: autenticação + RLS, com o
+ * filtro de unidade da tela. Devolve as pendências do escopo (campos
+ * mínimos para os indicadores/listas) e o histórico desde o início do mês
+ * anterior, já restrito às pendências devolvidas. O cálculo fica no
+ * módulo puro `pendencias-comparativo.ts`. Só é chamada quando o usuário
+ * liga o comparativo na tela.
+ */
+export const comparativoPendencias = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { unidade_id?: string | null } | undefined) =>
+    z.object({ unidade_id: z.string().uuid().nullish() }).parse(input ?? {}),
+  )
+  .handler(
+    withObservability("pendencia.comparativo", async ({ data, context }) => {
+      const { supabase } = context;
+      const LIMITE = 5000;
+      let q = supabase
+        .from("pendencias")
+        .select(
+          "id, numero, titulo, unidade_id, status, prioridade, prazo, aberta_em, resolvida_em, cancelada_em",
+          { count: "exact" },
+        )
+        .is("deleted_at", null)
+        .order("aberta_em", { ascending: false })
+        .range(0, LIMITE - 1);
+      if (data.unidade_id) q = q.eq("unidade_id", data.unidade_id);
+      const { data: rows, error, count } = await q;
+      if (error) throw new Error(error.message);
+
+      // Histórico desde o início do mês anterior (America/Sao_Paulo, -03:00).
+      const agora = new Date();
+      const partes = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(agora);
+      const anoAtual = Number(partes.find((p) => p.type === "year")?.value);
+      const mesAtual = Number(partes.find((p) => p.type === "month")?.value);
+      const anterior =
+        mesAtual <= 1 ? { mes: 12, ano: anoAtual - 1 } : { mes: mesAtual - 1, ano: anoAtual };
+      const desde = `${anterior.ano}-${String(anterior.mes).padStart(2, "0")}-01T00:00:00-03:00`;
+
+      const { data: hist, error: histError } = await supabase
+        .from("pendencia_historico")
+        .select("pendencia_id, acao, status_anterior, status_novo, created_at")
+        .gte("created_at", desde)
+        .order("created_at", { ascending: true })
+        .range(0, LIMITE - 1);
+      if (histError) throw new Error(histError.message);
+
+      const ids = new Set((rows ?? []).map((r: any) => r.id));
+      return {
+        rows: rows ?? [],
+        historico: (hist ?? []).filter((h: any) => ids.has(h.pendencia_id)),
+        total: count ?? (rows ?? []).length,
+        truncado: (count ?? 0) > (rows ?? []).length || (hist ?? []).length >= LIMITE,
+      };
     }),
   );
 

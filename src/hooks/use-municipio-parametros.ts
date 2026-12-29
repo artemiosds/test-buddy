@@ -8,6 +8,9 @@ export type MunicipioParametros = {
   limite_plantoes: number | null;
   mensagem_topo: string;
   permitir_envio_fora_prazo: boolean;
+  /** Vigência da exceção (YYYY-MM-DD). Vazia = exceção antiga sem vigência. */
+  permitir_envio_fora_prazo_ate: string | null;
+  permitir_envio_fora_prazo_motivo: string | null;
 };
 
 export const DEFAULT_PARAMETROS: MunicipioParametros = {
@@ -17,7 +20,15 @@ export const DEFAULT_PARAMETROS: MunicipioParametros = {
   limite_plantoes: null,
   mensagem_topo: "",
   permitir_envio_fora_prazo: false,
+  permitir_envio_fora_prazo_ate: null,
+  permitir_envio_fora_prazo_motivo: null,
 };
+
+function hojeLocal(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 function parseParametros(raw: unknown): MunicipioParametros {
   const p = (raw ?? {}) as Record<string, unknown>;
@@ -32,7 +43,22 @@ function parseParametros(raw: unknown): MunicipioParametros {
     limite_he_100: num(p.limite_he_100),
     limite_plantoes: num(p.limite_plantoes),
     mensagem_topo: typeof p.mensagem_topo === "string" ? p.mensagem_topo : "",
-    permitir_envio_fora_prazo: p.permitir_envio_fora_prazo === true,
+    // Exceção com vigência vencida volta a bloquear sozinha. Exceção antiga
+    // sem vigência (anterior a 28/12/2026) continua valendo até ser desligada
+    // ou regravada na tela de configuração, para não mudar regra em silêncio.
+    permitir_envio_fora_prazo:
+      p.permitir_envio_fora_prazo === true &&
+      (typeof p.permitir_envio_fora_prazo_ate !== "string" ||
+        !p.permitir_envio_fora_prazo_ate ||
+        p.permitir_envio_fora_prazo_ate >= hojeLocal()),
+    permitir_envio_fora_prazo_ate:
+      typeof p.permitir_envio_fora_prazo_ate === "string" && p.permitir_envio_fora_prazo_ate
+        ? p.permitir_envio_fora_prazo_ate
+        : null,
+    permitir_envio_fora_prazo_motivo:
+      typeof p.permitir_envio_fora_prazo_motivo === "string" && p.permitir_envio_fora_prazo_motivo
+        ? p.permitir_envio_fora_prazo_motivo
+        : null,
   };
 }
 

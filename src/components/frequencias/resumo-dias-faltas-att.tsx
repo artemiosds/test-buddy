@@ -21,7 +21,7 @@ export function FolhaBreadcrumb({ current }: { current: string }) {
         Gestão de Pessoas
       </Link>
       <ChevronRight className="h-3.5 w-3.5 text-slate-300" />
-      <span className="rounded px-1.5 py-0.5 font-medium text-slate-800">{current}</span>
+      <span aria-current="page" className="rounded px-1.5 py-0.5 font-medium text-slate-800">{current}</span>
     </nav>
   );
 }
@@ -31,72 +31,86 @@ type Val = { dias: number; faltas: number; att: number };
 export function ResumoDiasFaltasAtt({
   totais,
   selecionado,
+  variant = "cards",
 }: {
   totais: Val;
   selecionado?: { nome: string; valores: Val } | null;
+  variant?: "cards" | "compact";
 }) {
   const mostraDetalhe = !!selecionado;
   const src = selecionado?.valores ?? totais;
 
+  if (variant === "compact") {
+    return (
+      <div
+        className="frequency-summary-compact"
+        aria-label={mostraDetalhe ? `Resumo de ${selecionado?.nome}` : "Totais das linhas exibidas"}
+        aria-live="polite"
+      >
+        {mostraDetalhe && (
+          <span className="max-w-48 truncate font-semibold text-foreground" title={selecionado?.nome}>
+            {selecionado?.nome}
+          </span>
+        )}
+        <span>Dias: <strong>{src.dias ?? 0}</strong></span>
+        <span>Faltas: <strong>{src.faltas ?? 0}</strong></span>
+        <span>Atestados: <strong>{src.att ?? 0}</strong></span>
+        {!mostraDetalhe && <span className="text-muted-foreground">Totais da grade</span>}
+      </div>
+    );
+  }
+
   const cards = [
-    {
-      key: "dias",
-      label: "Dias trabalhados",
-      value: src.dias,
-      icon: CalendarCheck,
-      tone: "text-emerald-700 bg-emerald-50 ring-emerald-100",
-      dark: "dark:text-emerald-300 dark:bg-emerald-500/10 dark:ring-emerald-500/20",
-    },
-    {
-      key: "faltas",
-      label: "Faltas",
-      value: src.faltas,
-      icon: CalendarX,
-      tone: "text-rose-700 bg-rose-50 ring-rose-100",
-      dark: "dark:text-rose-300 dark:bg-rose-500/10 dark:ring-rose-500/20",
-    },
-    {
-      key: "att",
-      label: "Atestados (ATT)",
-      value: src.att,
-      icon: Stethoscope,
-      tone: "text-sky-700 bg-sky-50 ring-sky-100",
-      dark: "dark:text-sky-300 dark:bg-sky-500/10 dark:ring-sky-500/20",
-    },
+    { key: "dias", label: "Dias trabalhados", value: src.dias, icon: CalendarCheck, tone: "success" },
+    { key: "faltas", label: "Faltas", value: src.faltas, icon: CalendarX, tone: "danger" },
+    { key: "att", label: "Atestados (ATT)", value: src.att, icon: Stethoscope, tone: "info" },
   ] as const;
 
   return (
-    <div className="rounded-xl border border-border bg-card p-3 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          {mostraDetalhe ? "Resumo do profissional" : "Totais da competência"}
-        </span>
-        {mostraDetalhe && (
-          <span className="max-w-[220px] truncate text-[12px] font-medium text-slate-700 dark:text-slate-200">
-            {selecionado.nome}
+    <section
+      className="frequency-attendance-summary"
+      aria-label={mostraDetalhe ? `Resumo de ${selecionado?.nome}` : "Resumo das linhas exibidas"}
+    >
+      <div className="frequency-attendance-summary-header">
+        <div className="min-w-0">
+          <span className="frequency-section-eyebrow">
+            {mostraDetalhe ? "Resumo do profissional selecionado" : "Resumo dos lançamentos exibidos"}
           </span>
-        )}
+          <p className="frequency-section-description">
+            {mostraDetalhe
+              ? "Valores individuais da linha selecionada na grade."
+              : "Somatório das linhas que permanecem na grade após os filtros atuais."}
+          </p>
+        </div>
+        <span
+          className="frequency-attendance-selected-name"
+          title={mostraDetalhe ? selecionado?.nome : "Visão geral da grade"}
+        >
+          {mostraDetalhe ? selecionado?.nome : "Visão geral"}
+        </span>
       </div>
-      <div className="grid grid-cols-3 gap-2">
+
+      <div
+        className="frequency-attendance-grid"
+        role="group"
+        aria-label={mostraDetalhe ? "Indicadores individuais" : "Totais das linhas exibidas"}
+      >
         {cards.map((c) => {
           const Icon = c.icon;
           return (
-            <div
-              key={c.key}
-              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 ring-1 ring-inset ${c.tone} ${c.dark}`}
-            >
-              <Icon className="h-4 w-4 shrink-0" strokeWidth={2} />
+            <div key={c.key} className="frequency-attendance-metric" data-tone={c.tone}>
+              <span className="frequency-attendance-metric-icon" aria-hidden="true">
+                <Icon className="h-4 w-4" strokeWidth={2} />
+              </span>
               <div className="min-w-0 leading-tight">
-                <div className="text-[10.5px] font-medium uppercase tracking-wider opacity-80">
-                  {c.label}
-                </div>
-                <div className="text-lg font-bold tabular-nums">{c.value ?? 0}</div>
+                <div className="frequency-attendance-metric-label">{c.label}</div>
+                <div className="frequency-attendance-metric-value">{c.value ?? 0}</div>
               </div>
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }
 

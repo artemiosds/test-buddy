@@ -1,15 +1,10 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
 import { FrequenciasEfetivosPage } from "@/components/frequencias/frequencias-efetivos-page";
-import { z } from "zod";
+import { frequencyWorkspaceSearchSchema } from "@/lib/frequency-workspace";
 
-const SearchSchema = z.object({
-  competenciaId: z.string().uuid().optional(),
-  unidadeId: z.string().uuid().optional(),
-  setorId: z.string().uuid().optional(),
-});
+const SearchSchema = frequencyWorkspaceSearchSchema;
 
-export const Route = createFileRoute("/_authenticated/frequencia/efetivos")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/frequencia/efetivos")({ 
   head: () => ({ meta: [
     { title: "Folha de Efetivos | Gestão Saúde Oriximiná" },
     { name: "description", content: "Frequência e folha dos servidores efetivos da SMS Oriximiná." },

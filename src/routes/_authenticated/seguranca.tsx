@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 
 import { useEffect, useRef, useState } from "react";
@@ -22,7 +21,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useQuery } from "@tanstack/react-query";
 
 
-export const Route = createFileRoute("/_authenticated/seguranca")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/seguranca")({ 
   head: () => ({ meta: [{ title: "Segurança (MFA) — GESTÃO SAÚDE ORIXIMINÁ - SMS" }] }),
   component: SegurancaPage,
 });

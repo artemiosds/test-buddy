@@ -1,4 +1,3 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,7 +24,7 @@ import {
 } from "@/lib/piso-extracao-config.functions";
 import { IaProvedoresManager } from "@/components/piso/ia-provedores-manager";
 
-export const Route = createFileRoute("/_authenticated/piso-enfermagem/extracao")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/piso-enfermagem/extracao")({ 
   component: ExtracaoConfigPage,
   head: () => ({
     meta: [

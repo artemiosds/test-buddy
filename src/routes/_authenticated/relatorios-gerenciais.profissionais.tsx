@@ -1,8 +1,7 @@
-import { ErrorComponent } from "@/components/shared/ErrorComponent";
 import { createFileRoute } from "@tanstack/react-router";
+import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useCurrentUser } from "@/hooks/use-permissions";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,10 +16,28 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { FilterBar } from "@/components/shared/FilterBar";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { EmptyState } from "@/components/shared/EmptyState";
-import { downloadCsv } from "@/lib/csv-export";
-import { listProfissionais, type ProfViewFilters } from "@/lib/relatorios-gerenciais";
+import { QueryFeedback } from "@/components/shared/query-feedback";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { CsvColumn } from "@/lib/csv-export";
+import { useCompetenciasLookup } from "@/hooks/use-lookups";
 import {
-  useUnidadesLookup,
+  BotaoCompararMesAnterior,
+  PainelComparativoMesAnterior,
+} from "@/components/relatorios/comparativo-mes-anterior";
+import { compararLinhas } from "@/lib/comparativo-relatorios";
+import { blocoAbntComparativo, compararPresencas } from "@/lib/comparativo-frequencias";
+import {
+  downloadCsvComComparativo,
+  downloadXlsxComComparativo,
+  useComparativoFrequencias,
+} from "@/lib/comparativo-frequencias-busca";
+import {
+  listProfissionais,
+  listProfissionaisCompleto,
+  type ProfViewFilters,
+  type ProfRow,
+} from "@/lib/relatorios-gerenciais";
+import {
   useSetoresLookup,
   useCargosLookup,
   useFuncoesLookup,
@@ -28,8 +45,11 @@ import {
 } from "@/hooks/use-lookups";
 import { IntelligencePanel } from "@/components/relatorios-gerenciais/intelligence-panel";
 import { BotaoRelatorioAbnt } from "@/components/relatorios-gerenciais/botao-relatorio-abnt";
+import { useRelatoriosGerenciaisContexto } from "@/hooks/use-relatorios-gerenciais-contexto";
+import { useCurrentUser, usePermissions } from "@/hooks/use-permissions";
+import { cpfVisivel, nivelPrivacidade } from "@/lib/lgpd";
 
-export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/profissionais")({ errorComponent: ErrorComponent,
+export const Route = createFileRoute("/_authenticated/relatorios-gerenciais/profissionais")({ 
   component: RelatoriosProfissionaisGerencial,
 });
 
@@ -53,46 +73,48 @@ const PRESETS: { value: NonNullable<ProfViewFilters["preset"]>; label: string; g
 ];
 
 function RelatoriosProfissionaisGerencial() {
-  const { data: user } = useCurrentUser();
-  const isMaster = !!user?.is_master;
+  const contexto = useRelatoriosGerenciaisContexto();
+  const { has } = usePermissions();
+  const { data: me } = useCurrentUser();
+  const canExport = !!me?.is_master || has("relatorio.exportar");
+  const nivel = nivelPrivacidade({ isMaster: !!me?.is_master, has });
   const [preset, setPreset] = useState<NonNullable<ProfViewFilters["preset"]>>("todos");
   const [q, setQ] = useState("");
-  const [unidadeId, setUnidadeId] = useState<string>("");
   const [setorId, setSetorId] = useState<string>("");
   const [cargoId, setCargoId] = useState<string>("");
   const [funcaoId, setFuncaoId] = useState<string>("");
   const [vinculoId, setVinculoId] = useState<string>("");
   const [page, setPage] = useState(1);
+  const [comparativoAtivo, setComparativoAtivo] = useState(false);
+  const { data: competencias } = useCompetenciasLookup();
+  const comparativo = useComparativoFrequencias({
+    ativo: comparativoAtivo,
+    competencias,
+    competenciaIdSelecionada: contexto.competenciaId,
+    unidadeIdSolicitada: contexto.unidadeId,
+  });
   const pageSize = 50;
-
-  // Trava a unidade se não for master
-  useMemo(() => {
-    if (!isMaster && Array.isArray(user?.unidades) && user.unidades.length > 0 && !unidadeId) {
-      setUnidadeId(user.unidades[0]);
-    }
-  }, [isMaster, user, unidadeId]);
 
   const filters: ProfViewFilters = useMemo(
     () => ({
       preset,
       q: q || null,
-      unidadeId: unidadeId || null,
+      unidadeId: contexto.unidadeId,
       setorId: setorId || null,
       cargoId: cargoId || null,
       funcaoId: funcaoId || null,
       vinculoId: vinculoId || null,
     }),
-    [preset, q, unidadeId, setorId, cargoId, funcaoId, vinculoId],
+    [preset, q, contexto.unidadeId, setorId, cargoId, funcaoId, vinculoId],
   );
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["rel-ger-profs", filters, page],
     queryFn: () => listProfissionais(filters, page, pageSize),
     staleTime: 60_000,
   });
 
-  const unidades = useUnidadesLookup();
-  const setores = useSetoresLookup({ unidadeId: unidadeId || null });
+  const setores = useSetoresLookup({ unidadeId: contexto.unidadeId });
   const cargos = useCargosLookup();
   const funcoes = useFuncoesLookup();
   const vinculos = useVinculosLookup();
@@ -100,24 +122,84 @@ function RelatoriosProfissionaisGerencial() {
   const rows = data?.rows ?? [];
   const total = data?.count ?? 0;
 
-  function exportCsv() {
-    downloadCsv(`profissionais-${preset}.csv`, rows, [
-      { header: "Nome", value: (r) => r.nome_completo },
-      { header: "CPF", value: (r) => r.cpf ?? "" },
-      { header: "Matrícula", value: (r) => r.matricula ?? "" },
-      { header: "Unidade", value: (r) => r.unidade_nome ?? "" },
-      { header: "Setor", value: (r) => r.setor_nome ?? "" },
-      { header: "Cargo", value: (r) => r.cargo_nome ?? "" },
-      { header: "Função", value: (r) => r.funcao_nome ?? "" },
-      { header: "Vínculo", value: (r) => r.vinculo_nome ?? "" },
-      { header: "Status", value: (r) => r.status ?? "" },
-      { header: "Telefone", value: (r) => r.telefone ?? "" },
-      { header: "E-mail", value: (r) => r.email ?? "" },
-    ]);
+  const comparativoDados = useMemo(() => {
+    if (!comparativoAtivo || !comparativo.query.data) return null;
+    const presencas = compararPresencas(
+      comparativo.query.data.atuais,
+      comparativo.query.data.anteriores,
+    );
+    const aviso =
+      "O cadastro listado é o retrato atual (sem base do mês anterior) e os filtros de cadastro " +
+      "da tela não se aplicam ao comparativo: ele compara quem consta nas folhas de frequência das " +
+      "duas competências, no escopo de unidade permitido" +
+      (comparativo.anterior ? "." : "; a competência do mês anterior não existe no sistema (sem base).");
+    return {
+      linhas: [
+        ...compararLinhas([
+          { rotulo: "Registros do cadastro (filtro atual)", atual: total, anterior: null },
+        ]),
+        ...presencas.linhas,
+      ],
+      listas: presencas.listas,
+      aviso,
+    };
+  }, [comparativoAtivo, comparativo.query.data, comparativo.anterior, total]);
+
+  const comparativoExportavel = comparativoDados
+    ? {
+        rotuloAtual: comparativo.rotuloAtual,
+        rotuloAnterior: comparativo.rotuloAnterior,
+        linhas: comparativoDados.linhas,
+        listas: comparativoDados.listas,
+        aviso: comparativoDados.aviso,
+      }
+    : null;
+
+  const colunasExportacao: CsvColumn<ProfRow>[] = [
+    { header: "Nome", value: (r) => r.nome_completo },
+    { header: "CPF", value: (r) => cpfVisivel(r.cpf, nivel) },
+    { header: "Matrícula", value: (r) => r.matricula ?? "" },
+    { header: "Unidade", value: (r) => r.unidade_nome ?? "" },
+    { header: "Setor", value: (r) => r.setor_nome ?? "" },
+    { header: "Cargo", value: (r) => r.cargo_nome ?? "" },
+    { header: "Função", value: (r) => r.funcao_nome ?? "" },
+    { header: "Vínculo", value: (r) => r.vinculo_nome ?? "" },
+    { header: "Status", value: (r) => r.status ?? "" },
+    { header: "Telefone", value: (r) => r.telefone ?? "" },
+    { header: "E-mail", value: (r) => r.email ?? "" },
+  ];
+  const [exportando, setExportando] = useState(false);
+
+  async function exportarDados(formato: "csv" | "xlsx") {
+    if (!canExport) {
+      toast.error("Você não tem permissão para exportar relatórios.");
+      return;
+    }
+    if (comparativoAtivo && !comparativoExportavel) {
+      toast.error("Aguarde o comparativo carregar para exportar junto.");
+      return;
+    }
+    setExportando(true);
+    try {
+      const full = await listProfissionaisCompleto(filters);
+      const nome = `profissionais-${preset}-${contexto.arquivoContexto}`;
+      if (formato === "csv") {
+        downloadCsvComComparativo(nome, full.rows, colunasExportacao, comparativoExportavel);
+      } else {
+        downloadXlsxComComparativo(nome, full.rows, colunasExportacao, {
+          sheetName: "Profissionais",
+          titulo: `Profissionais · ${PRESETS.find((p) => p.value === preset)?.label ?? "Cadastro geral"} · ${contexto.unidadeLabel} · ${contexto.competenciaFiltroLabel}`,
+        }, comparativoExportavel);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao preparar a exportação.");
+    } finally {
+      setExportando(false);
+    }
   }
 
   async function relatorioAbnt() {
-    const full = await listProfissionais(filters, 1, 3000);
+    const full = await listProfissionaisCompleto(filters);
     const linhas = full.rows;
     const contar = (get: (r: (typeof linhas)[number]) => string | null | undefined) => {
       const m = new Map<string, number>();
@@ -135,7 +217,8 @@ function RelatoriosProfissionaisGerencial() {
       filtros: [
         { label: "Visão", valor: PRESETS.find((p) => p.value === preset)?.label ?? "—" },
         { label: "Busca", valor: q || "todos" },
-        { label: "Unidade", valor: unidades.data?.find((u) => u.id === unidadeId)?.nome ?? "Todas" },
+        { label: "Unidade", valor: contexto.unidadeLabel },
+        { label: "Competência de frequência (referência)", valor: contexto.competenciaLabel },
         { label: "Setor", valor: setores.data?.find((s) => s.id === setorId)?.nome ?? "Todos" },
         { label: "Cargo", valor: cargos.data?.find((c) => c.id === cargoId)?.nome ?? "Todos" },
         { label: "Função", valor: funcoes.data?.find((f) => f.id === funcaoId)?.nome ?? "Todas" },
@@ -178,9 +261,28 @@ function RelatoriosProfissionaisGerencial() {
         { header: "Status", value: (r: (typeof linhas)[number]) => r.status },
       ],
       linhas,
+      blocos: comparativoDados
+        ? [
+            blocoAbntComparativo(
+              comparativoDados.linhas,
+              comparativo.rotuloAtual,
+              comparativo.rotuloAnterior,
+              comparativoDados.aviso,
+            ),
+          ]
+        : undefined,
       notas: [
         "Dados extraídos do cadastro funcional vigente na data de emissão.",
         "Pendência cadastral considera ausência de CPF, matrícula, unidade de lotação ou cargo.",
+        ...(comparativoDados
+          ? [
+              `Comparativo com o mês anterior (${comparativo.rotuloAtual} x ${comparativo.rotuloAnterior}): ` +
+                comparativoDados.listas
+                  .map((l) => `${l.titulo.toLowerCase()} ${l.itens.length}`)
+                  .join(", ") +
+                " na folha de frequência (listas completas na tela e no Excel/CSV). Sem CPF no comparativo.",
+            ]
+          : []),
       ],
       assinaturas: ["Responsável pela Gestão de Pessoas", "Secretário(a) Municipal de Saúde"],
     };
@@ -194,6 +296,7 @@ function RelatoriosProfissionaisGerencial() {
   return (
     <div className="space-y-4">
       <IntelligencePanel foco="profissionais" titulo="Profissionais" />
+      <QueryFeedback error={isError} onRetry={() => refetch()} label="profissionais" />
       <Tabs
         value={preset}
         onValueChange={(v) => {
@@ -218,8 +321,16 @@ function RelatoriosProfissionaisGerencial() {
           <FilterBar
             actions={
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" onClick={exportCsv} disabled={!rows.length}>
-                  <Download className="mr-1 h-4 w-4" /> CSV
+                <BotaoCompararMesAnterior
+                  ativo={comparativoAtivo}
+                  onToggle={() => setComparativoAtivo((v) => !v)}
+                  disabled={isLoading}
+                />
+                <Button size="sm" variant="outline" onClick={() => void exportarDados("csv")} disabled={!canExport || !total || exportando}>
+                  <Download className="mr-1 h-4 w-4" /> CSV completo
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => void exportarDados("xlsx")} disabled={!canExport || !total || exportando}>
+                  <Download className="mr-1 h-4 w-4" /> XLSX
                 </Button>
                 <BotaoRelatorioAbnt relatorio={relatorioAbnt} disabled={!total} />
               </div>
@@ -234,30 +345,6 @@ function RelatoriosProfissionaisGerencial() {
                 }}
                 placeholder="Digite..."
               />
-            </FilterBar.Field>
-            <FilterBar.Field label="Unidade">
-              <Select
-                value={unidadeId || "__all__"}
-                onValueChange={(v) => {
-                  setUnidadeId(v === "__all__" ? "" : v);
-                  setSetorId("");
-                  setPage(1);
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Todas" />
-                </SelectTrigger>
-                <SelectContent>
-                  {isMaster && <SelectItem value="__all__">Todas as unidades</SelectItem>}
-                  {(unidades.data ?? [])
-                    .filter(u => isMaster || (Array.isArray(user?.unidades) && user.unidades.includes(u.id)))
-                    .map((u) => (
-                    <SelectItem key={u.id} value={u.id}>
-                      {u.nome}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </FilterBar.Field>
             <FilterBar.Field label="Setor">
               <Select
@@ -345,6 +432,19 @@ function RelatoriosProfissionaisGerencial() {
             </FilterBar.Field>
           </FilterBar>
 
+          {comparativoAtivo && (
+            <PainelComparativoMesAnterior
+              rotuloAtual={comparativo.rotuloAtual}
+              rotuloAnterior={comparativo.rotuloAnterior}
+              linhas={comparativoDados?.linhas ?? []}
+              listas={comparativoDados?.listas}
+              aviso={comparativoDados?.aviso}
+              loading={comparativo.query.isLoading}
+              error={comparativo.query.isError}
+              onRetry={() => comparativo.query.refetch()}
+            />
+          )}
+
           <div className="grid gap-3 sm:grid-cols-3">
             <KpiCard label="Registros encontrados" value={total} />
             <KpiCard
@@ -373,14 +473,16 @@ function RelatoriosProfissionaisGerencial() {
                 </tr>
               </thead>
               <tbody>
-                {isLoading && (
-                  <tr>
-                    <td colSpan={9} className="p-4 text-center text-muted-foreground">
-                      Carregando…
-                    </td>
+                {isLoading && Array.from({ length: 5 }, (_, row) => (
+                  <tr key={`loading-${row}`} className="border-t">
+                    {Array.from({ length: 9 }, (_, column) => (
+                      <td key={column} className="p-2">
+                        <Skeleton className="h-4 w-full max-w-[180px]" />
+                      </td>
+                    ))}
                   </tr>
-                )}
-                {!isLoading && rows.length === 0 && (
+                ))}
+                {!isLoading && !isError && rows.length === 0 && (
                   <tr>
                     <td colSpan={9}>
                       <EmptyState
@@ -393,7 +495,7 @@ function RelatoriosProfissionaisGerencial() {
                 {rows.map((r) => (
                   <tr key={r.id} className="border-t">
                     <td className="p-2 font-medium">{r.nome_completo}</td>
-                    <td className="p-2 font-mono text-xs">{r.cpf ?? "—"}</td>
+                    <td className="p-2 font-mono text-xs">{cpfVisivel(r.cpf, nivel)}</td>
                     <td className="p-2 font-mono text-xs">{r.matricula ?? "—"}</td>
                     <td className="p-2">{r.unidade_nome ?? "—"}</td>
                     <td className="p-2">{r.setor_nome ?? "—"}</td>
