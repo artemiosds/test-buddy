@@ -121,8 +121,9 @@ export function useAutosaveFolha({ enabled, run, delay = 300, onError }: Options
   }, [clearTimer, drain]);
 
   /**
-   * Apenas drena/aguarda o que já está pendente.
-   * Usado antes de navegar, trocar contexto, salvar manualmente ou enviar.
+   * Apenas drena/aguarda o que já está NA FILA (pendingRef).
+   * "Sem fila" NÃO significa "sem edição _dirty": quem sabe das linhas
+   * pendentes fora da fila deve chamar saveNow(), que força a rodada.
    * Não cria rodada extra quando uma gravação já está em andamento.
    */
   const flush = useCallback(async (): Promise<boolean> => {

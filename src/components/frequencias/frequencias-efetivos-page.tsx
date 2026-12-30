@@ -735,8 +735,11 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
     }
   }, [revisaoScopeKey]);
 
+  const lastHydratedScopeRef = useRef<string | null>(null);
   useEffect(() => {
     if (!folha?.itens || folhaAnterior) return;
+    const mesmoEscopo = lastHydratedScopeRef.current === linhasScopeKey;
+    lastHydratedScopeRef.current = linhasScopeKey;
     setLinhas((prev) => {
       const next: Record<string, LinhaState> = {};
       for (const item of folha.itens) {
@@ -746,6 +749,16 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
         if (anterior?._dirty) {
           next[item.profissional.id] = anterior;
           continue;
+        }
+        // Releitura em segundo plano regredida não pode regredir a versão já confirmada
+        // no mesmo escopo (causava falso conflito de edição ao avançar no modal).
+        if (mesmoEscopo && anterior && anterior.updated_at) {
+          const anteriorTs = Date.parse(anterior.updated_at);
+          const servidorTs = l?.updated_at ? Date.parse(l.updated_at) : NaN;
+          if (Number.isFinite(anteriorTs) && (!Number.isFinite(servidorTs) || servidorTs < anteriorTs)) {
+            next[item.profissional.id] = anterior;
+            continue;
+          }
         }
         next[item.profissional.id] = {
           profissional_id: item.profissional.id,
@@ -1014,16 +1027,26 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
     return true;
   }, [competenciaId, unidadeId, setorUnico, setorParam, folha?.itens, salvarFn, qc, retificacaoLiberada]);
 
+  // Último motivo real de recusa do servidor, para Salvar/Fechar não
+  // mostrarem só texto genérico. Limpo quando o autosave confirma.
+  const lastAutosaveErrorRef = useRef<string | null>(null);
   const autosave = useAutosaveFolha({
     enabled: canEdit,
-    run: autosaveRun,
+    run: async () => {
+      const ok = await autosaveRun();
+      if (ok) lastAutosaveErrorRef.current = null;
+      return ok;
+    },
     delay: 300,
-    onError: (error) =>
+    onError: (error) => {
+      lastAutosaveErrorRef.current =
+        error instanceof Error ? error.message : null;
       toast.error(
         error instanceof Error
           ? `Falha no autosalvamento: ${error.message}`
           : "Falha no autosalvamento. As alterações continuam pendentes.",
-      ),
+      );
+    },
   });
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;
@@ -1202,9 +1225,17 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
       // O botão manual usa a MESMA fila serial e a mesma proteção por snapshot
       // do autosave. Assim não há duas escritas concorrentes e uma resposta
       // antiga nunca limpa uma edição feita enquanto o servidor respondia.
-      const ok = await autosaveRef.current.flush();
+      // _dirty fora da fila exige saveNow(): flush() retornaria true
+      // sem rodar o autosave e declararia sucesso sem gravar.
+      const ok = temDirty
+        ? await autosaveRef.current.saveNow()
+        : await autosaveRef.current.flush();
       if (!ok) {
-        throw new Error("Não foi possível confirmar o salvamento no servidor.");
+        throw new Error(
+          lastAutosaveErrorRef.current
+            ? `Não foi possível confirmar o salvamento no servidor: ${lastAutosaveErrorRef.current}`
+            : "Não foi possível confirmar o salvamento no servidor.",
+        );
       }
       return { ok: true, sem_alteracoes: false };
     },
@@ -1227,6 +1258,7 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
         () => temAlteracoesPendentes() || autosaveRef.current.hasPending(),
         () => autosaveRef.current.flush(),
         () => autosaveRef.current.hasPending(),
+        () => autosaveRef.current.saveNow(),
       );
 
       return enviarFn({ data: { competencia_id: competenciaId, unidade_id: unidadeId, setor_id: setorUnico } });
@@ -1624,7 +1656,7 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
 
   const professionalNavigation = useConfirmedNavigation({
     items: linhasFinais.map(item => item.conf), currentId: dossieProf?.id,
-    select: setDossieProf, flush: () => autosaveRef.current.flush(),
+    select: setDossieProf, flush: () => (temAlteracoesPendentes() ? autosaveRef.current.saveNow() : autosaveRef.current.flush()),
   });
 
   const [selectedRowId] = useSelectedErpRow();
@@ -2283,8 +2315,25 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
         open={dossieOpen}
         onOpenChange={setDossieOpen}
         onBeforeClose={async () => {
-          const saved = await autosaveRef.current.flush();
-          if (!saved) toast.error("Não foi possível confirmar o salvamento. O modal foi mantido aberto para proteger os lançamentos.");
+          // Folha virou somente leitura com o modal aberto: sem alteração
+          // local fecha normalmente; com alteração que não pode mais ser
+          // gravada, quem decide é o usuário — nunca fica preso.
+          if (!canEdit) {
+            if (!temAlteracoesPendentes()) return true;
+            return window.confirm(
+              "A folha passou para somente leitura e há alterações locais que não podem ser gravadas. Fechar o modal mesmo assim?",
+            );
+          }
+          const saved = temAlteracoesPendentes()
+            ? await autosaveRef.current.saveNow()
+            : await autosaveRef.current.flush();
+          if (!saved) {
+            toast.error(
+              lastAutosaveErrorRef.current
+                ? `Não foi possível confirmar o salvamento: ${lastAutosaveErrorRef.current} O modal foi mantido aberto para proteger os lançamentos.`
+                : "Não foi possível confirmar o salvamento. O modal foi mantido aberto para proteger os lançamentos.",
+            );
+          }
           return saved;
         }}
         historySlot={has("profissional.visualizar") && dossieProf && profissionalHistorico ? (

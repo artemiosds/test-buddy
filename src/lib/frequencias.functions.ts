@@ -254,6 +254,25 @@ export const alterarStatusFrequencia = createServerFn({ method: "POST" })
     if (fErr) throw new Error(fErr.message);
     if (!freq) throw new Error("Frequência não encontrada");
     const anterior = (freq as any).status;
+
+    // Guarda de transição no servidor (mesmo padrão do fluxo em conjunto):
+    // a tela já restringe, mas a API não pode aprovar rascunho nem
+    // devolver folha já aprovada. Transição inválida não altera o banco.
+    const transicaoValida =
+      data.status === "em_analise"
+        ? anterior === "enviada"
+        : ["aprovada", "rejeitada", "devolvida", "com_pendencias"].includes(data.status)
+          ? ["enviada", "em_analise"].includes(anterior)
+          : data.status === "enviada"
+            ? ["rascunho", "devolvida", "com_pendencias", "rejeitada"].includes(anterior)
+            : data.status === "rascunho"
+              ? anterior !== "arquivada"
+              : true;
+    if (!transicaoValida) {
+      throw new Error(
+        `Transição de status inválida: a folha está como "${anterior}" e não pode ir para "${data.status}". Atualize a tela e tente novamente.`,
+      );
+    }
     const updatedAt = (freq as any).updated_at;
 
     // Detectar alteração concorrente

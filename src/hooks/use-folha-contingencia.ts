@@ -87,7 +87,14 @@ export function useFolhaContingencia<T extends LinhaLocal>(options: Options<T>) 
     gravar({ versao: 1, chave: o.chave, atualizadoEm: Date.now(), linhas: {} });
   }, [gravar]);
 
+  // Descarte já confirmado na própria tela (sem window.confirm).
+  const descartarConfirmado = useCallback(() => {
+    const o = latest.current;
+    if (!o.chave) return;
+    gravar({ versao: 1, chave: o.chave, atualizadoEm: Date.now(), linhas: {} });
+  }, [gravar]);
+
   // Newly typed dirty values are already on screen: only offer recovery after reload.
   const pendentes = draft?.chave === chave ? Object.keys(draft.linhas).filter(id => !options.linhas[id]?._dirty).length : 0;
-  return { checkpoint, restaurar, descartar, pendentes, podeRestaurar: options.enabled && options.ready };
+  return { checkpoint, restaurar, descartar, descartarConfirmado, pendentes, podeRestaurar: options.enabled && options.ready };
 }

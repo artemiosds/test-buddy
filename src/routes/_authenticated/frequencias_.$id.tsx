@@ -816,11 +816,24 @@ function FrequenciaDetalhe() {
       toast.error("Profissional já está nesta frequência — linha duplicada não foi adicionada.");
       return;
     }
-    setLinhas((prev) => [...prev, novaLinha(pid, true, profMap.get(pid))]);
+    const antes = linhasRef.current;
+    const next = [...antes, { ...novaLinha(pid, true, profMap.get(pid)), _dirty: true }];
+    checkpointRascunho(antes, next);
+    linhasRef.current = next;
+    setLinhas(next);
+    autosaveRef.current.schedule();
   };
 
   const addTodos = () => {
-    setLinhas((prev) => [...prev, ...naoAdicionados.map((p) => novaLinha(p.id, true, p))]);
+    const antes = linhasRef.current;
+    const next = [
+      ...antes,
+      ...naoAdicionados.map((p) => ({ ...novaLinha(p.id, true, p), _dirty: true })),
+    ];
+    checkpointRascunho(antes, next);
+    linhasRef.current = next;
+    setLinhas(next);
+    autosaveRef.current.schedule();
   };
 
   const updateLinha = (idx: number, patch: Partial<Linha>) => {
@@ -834,6 +847,14 @@ function FrequenciaDetalhe() {
 
   const removeLinha = (idx: number) => {
     const removida = linhasRef.current[idx];
+    // Linha já gravada não é excluída só da tela: voltaria ao recarregar.
+    // A remoção definitiva é a exclusão administrativa, com confirmação.
+    if (removida?.id && !removida._new) {
+      toast.warning(
+        "Esta linha já está salva no banco e não é excluída por aqui. Use a exclusão administrativa para removê-la.",
+      );
+      return;
+    }
     const next = linhasRef.current.filter((_, i) => i !== idx);
     linhasRef.current = next;
     setLinhas(next);
@@ -1083,6 +1104,12 @@ function FrequenciaDetalhe() {
     enabled: !!editable && !!canEditar,
     run: autosaveRun,
     delay: 900,
+    onError: (error) =>
+      toast.error(
+        error instanceof Error
+          ? `Falha no autosalvamento: ${error.message}`
+          : "Falha no autosalvamento. As alterações continuam pendentes.",
+      ),
   });
   const autosaveRef = useRef(autosave);
   autosaveRef.current = autosave;

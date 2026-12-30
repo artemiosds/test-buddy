@@ -75,10 +75,13 @@ export async function confirmarPersistenciaAntesDoReenvio(
   temPendencias: () => boolean,
   flush: () => Promise<boolean>,
   filaPendente: () => boolean = temPendencias,
+  // Edição _dirty fora da fila: flush() retornaria true sem rodar o
+  // autosave. saveNow() força a rodada na mesma fila serial.
+  saveNow?: () => Promise<boolean>,
 ): Promise<void> {
   if (!temPendencias()) return;
 
-  const persistido = await flush();
+  const persistido = saveNow ? await saveNow() : await flush();
   // Depois do flush validamos a fila serial, não o snapshot visual _dirty,
   // que pode aguardar o próximo render do React para refletir a confirmação.
   if (!persistido || filaPendente()) {
