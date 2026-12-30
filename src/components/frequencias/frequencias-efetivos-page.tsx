@@ -721,6 +721,7 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
       if (Object.values(linhasRef.current).some((linha) => linha._dirty)) {
         linhasRef.current = {};
         setLinhas({});
+        autosaveRef.current.discardPending();
       }
     }
   }, [linhasScopeKey]);
@@ -896,7 +897,8 @@ export function FrequenciasEfetivosPage({ contextManaged = false, showWorkspaceN
   const autosaveRun = useCallback(async () => {
     if (!canEditRef.current || !competenciaId || !unidadeId) return false;
     const pendentes = Object.values(linhasRef.current).filter((l) => l._dirty);
-    if (!pendentes.length) return false;
+    // Nada pendente = já confirmado; não é falha de salvamento (mesmo padrão de frequencias_.$id.tsx).
+    if (!pendentes.length) return true;
 
     const list = pendentes.map(mapLinhaPayloadEfetivos);
     const snapshot = new Map<string, string>(
